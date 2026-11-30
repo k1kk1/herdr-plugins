@@ -508,8 +508,8 @@ fn cli(args: &[&str]) -> Result<()> {
 
 fn confirm(term: &mut Term, question: &str) -> Result<bool> {
     let mut menu = Menu::new(question).enter("confirm");
-    menu.item(Row::item("Yes").hotkey("y"), true);
     menu.item(Row::item("No").hotkey("n"), false);
+    menu.item(Row::item("Yes").hotkey("y"), true);
     Ok(menu.run(term)?.unwrap_or(false))
 }
 

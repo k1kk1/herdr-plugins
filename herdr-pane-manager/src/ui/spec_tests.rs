@@ -475,6 +475,9 @@ fn a_gather_shows_where_the_agents_are_now() {
     let mut snapshot = testkit::session("t1 herdr-plugins: p1* | p5 ; t2 dotfiles: pB");
     for tab in &mut snapshot.tabs {
         for pane in &mut tab.panes {
+            if pane.pane_id == testkit::pane("p5") {
+                continue;
+            }
             pane.agent = Some("codex".into());
             pane.agent_status = AgentStatus::Working;
         }

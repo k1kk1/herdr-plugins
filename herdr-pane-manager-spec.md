@@ -490,7 +490,7 @@ m  Move current pane
 s  Swap current pane
  e Extract current pane to new tab
 j  Merge current tab
-1-9 Quick move current pane to tab
+1-9 Quick move current pane to tab (show_quick_move = true)
 q  Cancel
 ```
 
@@ -524,6 +524,9 @@ d  Down
 を選択する。
 
 ## 9.4 Quick Move
+
+`[pane-manager]` の `show_quick_move = true` で番号別の行と数字キーによる即移動を有効にする。
+既定値は `false`。番号別の `quick-move-1`〜`quick-move-9` Action は設定にかかわらず利用できる。
 
 ```text
 prefix + m → 1..9
@@ -969,6 +972,8 @@ Pane Right Click
 
 ### Keyboard
 
+`show_quick_move = true` の場合
+
 ```text
 prefix+m → 1
 ```
@@ -1093,7 +1098,7 @@ Right Click
 - [ ] Pane Context Menu
 - [ ] Tab Context Menu
 - [ ] `prefix+m` Pane Manager entry
-- [ ] Quick Move `prefix+m → 1..9`
+- [ ] Quick Move `prefix+m → 1..9`（`show_quick_move = true` の場合）
 - [ ] Keyboard Move Picker
 - [ ] Keyboard Swap Picker
 - [ ] Keyboard Merge Picker
@@ -1189,7 +1194,7 @@ MVP 完了時、以下が満たされること。
 
 1. `pane_id` / `tab_id` を手入力せず Pane を別 Tab へ移動できる
 2. Pane 右クリックから 2〜3操作以内で Move できる
-3. `prefix+m → <tab number>` で Quick Move できる
+3. `show_quick_move = true` のとき `prefix+m → <tab number>` で Quick Move できる
 4. 別 Tab の Pane 同士をユーザーから見て1操作として Swap できる
 5. 2つの Tab を UI / Keyboard から Merge できる
 6. 実行中 Codex / Claude を停止しない
@@ -1213,7 +1218,7 @@ m     Move picker
 s     Swap picker
 e     Extract to new tab
 j     Merge current tab
-1..9  Quick move current pane to tab
+1..9  Quick move current pane to tab (show_quick_move = true)
 q     Cancel
 Esc   Cancel
 ```
@@ -1248,7 +1253,7 @@ Pane Manager は Herdr のレイアウトエディタではない。
 → Move / Swap / Extract / Merge
 ```
 
-慣れたユーザーには:
+`show_quick_move = true` の場合
 
 ```text
 prefix+m → 1
