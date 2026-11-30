@@ -7,6 +7,7 @@
 //! Every operation keeps the running processes alive.
 
 mod arrange;
+mod naming;
 mod template;
 mod ops;
 mod ui;
@@ -55,6 +56,9 @@ Usage:
   herdr-layout-tools forget <name>
       Delete a saved layout.
 
+  herdr-layout-tools sync-names
+      Update automatic tab and workspace names. Called by the sidebar watcher.
+
   herdr-layout-tools doctor
       Print the current tab's split tree.
 ";
@@ -72,6 +76,7 @@ fn run() -> Result<()> {
     let herdr = Herdr::connect()?;
 
     match args.command.as_str() {
+        "sync-names" => naming::sync(&herdr),
         "launch" => launch(&herdr, &args),
         "ui" => {
             let source = context::resolve_source_pane(&herdr, args.pane.as_deref())?;
