@@ -1,0 +1,31 @@
+id = "agent-inbox"
+name = "Agent Inbox"
+version = "0.1.0"
+min_herdr_version = "0.8.0"
+description = "Pane を移動せずに、作業中の Agent と質問候補を確認する"
+platforms = ["macos", "linux"]
+
+[[build]]
+command = ["cargo", "build", "--release"]
+
+[[panes]]
+id = "inbox"
+title = "Agent Inbox"
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-agent-inbox" ui']
+placement = "popup"
+width = "90%"
+height = "90%"
+
+[[actions]]
+id = "open"
+title = "Agent Inbox"
+description = "全 Workspace の作業中の Agent を表示。表示状態を選択可能"
+contexts = ["global", "pane"]
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-agent-inbox" launch']
+
+[[actions]]
+id = "questions"
+title = "Agent Questions"
+description = "応答待ちの Agent と画面から抽出した質問候補を表示"
+contexts = ["global", "pane"]
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-agent-inbox" launch questions']

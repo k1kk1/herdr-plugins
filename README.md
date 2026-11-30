@@ -1,6 +1,6 @@
 # Herdr Plugins
 
-[Herdr](https://herdr.dev) 用のプラグイン集です。責務を分けた6つのプラグインと、それらが共有する1つのライブラリで構成されています。
+[Herdr](https://herdr.dev) 用のプラグイン集です。責務を分けた7つのプラグインと、それらが共有する1つのライブラリで構成されています。
 
 **動いているプロセスを止めずに** Pane を組み替えることを最優先の制約にしています。
 Codex / Claude / dev server / log tail は、移動・交換・統合・集約のどれを行っても再起動されません。
@@ -13,6 +13,7 @@ Codex / Claude / dev server / log tail は、移動・交換・統合・集約�
 | [herdr-command-palette](herdr-command-palette/) | 全プラグインの Action を横断検索 | `prefix+space` | 1 |
 | [herdr-sessions](herdr-sessions/) | **セッションの外**を見る。一覧して開く・再開する | `prefix+shift+s` | 5 |
 | [herdr-open](herdr-open/) | **ターミナルの外**へ渡す。cwd を Finder / エディタで開く | `prefix+d` | 5 |
+| [herdr-agent-inbox](herdr-agent-inbox/) | 作業中の Pane をポップアップ内に分割表示。状態と質問を切替 | `prefix+u` | 2 |
 | [herdr-plugin-kit](herdr-plugin-kit/) | 共有ライブラリ（socket client / 表示名 / split tree / TUI） | — | — |
 
 この分割は `herdr-pane-manager-spec.md` §2.3 / §27 の棲み分け方針に沿ったものです。
@@ -95,7 +96,7 @@ detach するので、押しても何も起きなかったことに気づけな�
 git clone <this repo> ~/src/herdr-plugins
 cd ~/src/herdr-plugins
 
-for p in herdr-pane-manager herdr-layout-tools herdr-navigator herdr-command-palette herdr-sessions herdr-open; do
+for p in herdr-pane-manager herdr-layout-tools herdr-navigator herdr-command-palette herdr-sessions herdr-open herdr-agent-inbox; do
   (cd "$p" && cargo build --release)
   herdr plugin link "$PWD/$p"
 done
@@ -118,7 +119,7 @@ height = "70%"
 ```
 
 反映は `herdr server reload-config`、または `prefix+shift+r`。
-残り5つのキーは各プラグインの README を参照してください。
+ほかのキーは各プラグインの README を参照してください。
 
 Alfred 連携を使う場合は追加で:
 
@@ -183,7 +184,7 @@ Gather の優先度順やフィルタを試せます。
 ## 開発
 
 ```bash
-for p in herdr-plugin-kit herdr-pane-manager herdr-layout-tools herdr-navigator herdr-command-palette herdr-sessions herdr-open; do
+for p in herdr-plugin-kit herdr-pane-manager herdr-layout-tools herdr-navigator herdr-command-palette herdr-sessions herdr-open herdr-agent-inbox; do
   (cd "$p" && cargo test)
 done
 ```

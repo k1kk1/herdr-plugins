@@ -1268,7 +1268,7 @@ fn columns(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-fn truncate(text: &str, width: usize) -> String {
+pub fn truncate(text: &str, width: usize) -> String {
     let mut out = String::new();
     let mut used = 0usize;
     for ch in text.chars() {
