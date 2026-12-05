@@ -35,6 +35,8 @@ function badge(t, kind) {
  * to an agent, `on.board()` opens the dialog.
  */
 export function drawerView(t, list, now, place, on) {
+  // drawer.show off: draw nothing (the layout's frame stays; see README).
+  if (!on.config.drawer.show) return div().id("drawer-off");
   const vertical = place?.vertical ?? true;
   const needsYou = list.filter((r) => r.group === "needs_you").length;
   if (!vertical) return strip(t, list, needsYou, on);
@@ -54,7 +56,9 @@ export function drawerView(t, list, now, place, on) {
       .child(div().text_size(8.5).text_color(t.dim).child("NEEDS")),
     h_flex().px(10).gap(8).items_center()
       .child(div().font_semibold().text_color(t.accent).child("◆ Agent Board"))
-      .child(div().text_size(12).text_color(t.dim).child(`${list.length} agents`)),
+      .child(div().text_size(12).text_color(t.dim).child(`${list.length} agents`))
+      .when(Boolean(on.configError), (el) => el.child(div().id("drawer-config").flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi3)
+        .tooltip(on.configError).child(on.configError))),
   );
 
   const rows = list.map((r) => {
@@ -69,7 +73,7 @@ export function drawerView(t, list, now, place, on) {
         .child(h_flex().gap(6).items_center()
           .child(div().flex_none().px(3).rounded(3).bg(tile).text_color(t.background).text_size(9).font_bold().child(label))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
-          .child(div().flex_none().text_color(t.dim).child(r.elapsed ?? "—")))
+          .when(on.config.card.elapsed, (el) => el.child(div().flex_none().text_color(t.dim).child(r.elapsed ?? "—"))))
         .child(div().truncate().text_color(r.declaration?.state === "active" || r.reason === UNDECLARED ? color : t.dim)
           .child(secondLine(r))),
     )

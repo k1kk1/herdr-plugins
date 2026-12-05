@@ -8,12 +8,14 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, spaces, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
 import { SHOWN, summaries, parseShortstat, shortFolder } from "./spaces.js";
-import { feedState, refreshFeed, showBadge } from "./hub.js";
+import { feedState, refreshFeed, reloadConfig, showBadge } from "./hub.js";
+import { detailParts, errorText } from "./config.js";
 import { drawerView } from "./drawer.js";
 
-// The dialog reads the feed every 2 s, the drawer every 5 s; both share one run (hub.js).
-const POLL_MS = 2000;
-const DRAWER_POLL_MS = 5000;
+// The dialog reads the feed every refresh.board_seconds (2 s), the drawer every
+// refresh.drawer_seconds (5 s); both share one run (hub.js). The tick is
+// finer so a changed setting or interval applies within a second.
+const TICK_MS = 1000;
 const SPLIT_WIDTH = 900;
 const SPINNER = ["◐", "◓", "◑", "◒"];
 // git diff per space folder: at most this often, and only while the space view shows.
@@ -24,7 +26,6 @@ export default class AgentBoard extends View {
     // `props.view: "drawer"`: the floating drawer on a window edge (drawer.js).
     const given = { ...(props() ?? {}), ...(initial ?? {}) };
     this.drawer = given.view === "drawer";
-    this.poll = this.drawer ? DRAWER_POLL_MS : POLL_MS;
     this.signature = "";
     // `props.select`: the agent to select first, e.g. tab.new {mod, props: {select: "t3"}}.
     this.selected = given.select ?? null;
@@ -54,11 +55,26 @@ export default class AgentBoard extends View {
         cx.notify();
       }
     });
+    reloadConfig(cx);
     refreshFeed(cx, this.poll / 2);
-    cx.timer.every(this.poll, (cx) => {
+    cx.timer.every(TICK_MS, (cx) => {
+      // The settings file is small and local: read it even while the window
+      // is hidden, so a saved change is there when it shows. The feed waits.
+      reloadConfig(cx);
       if (window()?.visible === false) return;
-      refreshFeed(cx, this.poll / 2);
+      refreshFeed(cx, this.poll - TICK_MS / 4);
     });
+  }
+
+  /** agent-board.json, as last read (config.js). */
+  get config() {
+    return feedState().config;
+  }
+
+  /** ms between feeds for this copy. */
+  get poll() {
+    const r = this.config.refresh;
+    return 1000 * (this.drawer ? r.drawer_seconds : r.board_seconds);
   }
 
   get feed() {
@@ -102,6 +118,8 @@ export default class AgentBoard extends View {
     if (this.drawer) {
       setAgentOrder(all.map((r) => r.address));
       return drawerView(t, all, now, placement(), {
+        config: this.config,
+        configError: errorText(feedState().configErrors),
         error: this.error,
         focus: (r) => this.focus(r),
         board: () => run("mod.open", { name: "agent-board" }),
@@ -117,7 +135,8 @@ export default class AgentBoard extends View {
     const space = spaceRows[spaceIndex];
     this.selectedSpace = space?.id ?? null;
     const bySpace = this.mode === "spaces";
-    if (bySpace && !checking()) this.refreshGit(cx, spaceRows, now);
+    // spaces.git_diff off: git is not run at all, not only hidden.
+    if (bySpace && !checking() && this.config.spaces.git_diff) this.refreshGit(cx, spaceRows, now);
     let index = list.findIndex((r) => r.address === this.selected);
     if (index < 0) index = 0;
     const row = list[index];
@@ -241,8 +260,11 @@ export default class AgentBoard extends View {
         ? `↑↓ / j k 選択  Enter・クリック 移動  PgUp/PgDn 詳細を送る  v スペース表示  r 再読込  ${back || "Esc 閉じる"}`
         : `↑↓ / j k 選択  Tab 詳細  Enter・クリック 移動  v スペース表示  r 再読込  ${back || "Esc 閉じる"}`;
     const state = this.error ? `feed: ${this.error}` : this.feed ? "● live" : "読み込み中…";
+    // A setting that was ignored, and why; the board runs on its default.
+    const setting = errorText(feedState().configErrors);
     return h_flex().h(28).flex_none().px(16).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
-      .child(div().flex_1().truncate().child(keys))
+      .child(div().flex_1().min_w(0).truncate().child(keys))
+      .when(Boolean(setting), (el) => el.child(div().id("config-error").max_w(420).truncate().text_color(t.ansi3).tooltip(setting).child(setting)))
       .child(div().max_w(360).truncate().text_color(this.error ? t.ansi1 : t.dim).child(state));
   }
 
@@ -315,7 +337,7 @@ export default class AgentBoard extends View {
   spaceCard(t, s, selected, now) {
     const color = s.group ? groupColor(t, s.group) : t.dim;
     const folder = shortFolder(s.folder, home());
-    const git = this.git[`${s.machine ?? ""}|${s.folder}`]?.stat;
+    const git = this.config.spaces.git_diff ? this.git[`${s.machine ?? ""}|${s.folder}`]?.stat : null;
     const counts = SHOWN.filter((g) => s.counts[g] > 0);
     const sparkColor = s.stalled ? t.ansi3 : s.counts.working ? t.working ?? t.ansi2 : t.dim;
     return v_flex()
@@ -401,9 +423,9 @@ export default class AgentBoard extends View {
         .child(r.group === "working" ? icon.frames(SPINNER, 500) : icon.child(glyph(r.group)))
         .child(div().flex_none().px(4).rounded(3).bg(badge[1]).text_color(t.background).text_size(10).font_bold().child(badge[0]))
         .child(div().flex_1().min_w(0).truncate().when(selected, (el) => el.font_semibold()).child(r.title))
-        .child(this.bars(spark, 3, 14, sparkColor, t))
-        .child(div().w(52).flex_none().text_right().text_size(12).text_color(t.dim).child(r.elapsed ?? "—"))
-        .child(div().w(52).flex_none().text_right().text_size(12).text_color(t.dim).child(r.tokens_label ?? "—")))
+        .when(this.config.card.sparkline, (el) => el.child(this.bars(spark, 3, 14, sparkColor, t)))
+        .when(this.config.card.elapsed, (el) => el.child(div().w(52).flex_none().text_right().text_size(12).text_color(t.dim).child(r.elapsed ?? "—")))
+        .when(this.config.card.tokens, (el) => el.child(div().w(52).flex_none().text_right().text_size(12).text_color(t.dim).child(r.tokens_label ?? "—"))))
       .child(h_flex().pl(22).gap(8).items_center().text_size(12)
         .child(this.second(t, r).flex_1().min_w(0))
         .when(r.stalled_minutes != null, (el) => el.child(div().flex_none().text_color(t.ansi3).child(`停滞 ${r.stalled_minutes}m`))));
@@ -443,6 +465,9 @@ export default class AgentBoard extends View {
     const color = groupColor(t, r.group);
     const badge = r.kind === "claude" ? ["CL", t.ansi5] : r.kind === "codex" ? ["CX", t.ansi6] : ["--", t.dim];
     const wide = this.width === 0 || (this.width >= SPLIT_WIDTH ? this.width * 0.55 : this.width) >= 560;
+    // detail.preset "short" keeps the heading, the reason and the last reply.
+    const show = detailParts(this.config);
+    const meters = [show.usage ? this.usageBox(t, r) : null, show.activity ? this.activityBox(t, r) : null].filter(Boolean);
     const sections = [
       v_flex().gap(4)
         .child(h_flex().gap(8).items_center()
@@ -453,14 +478,12 @@ export default class AgentBoard extends View {
         .when(Boolean(r.unreadable), (el) => el.child(div().text_size(12).text_color(this.error ? t.ansi1 : t.dim).child(r.unreadable)))
         .when(Boolean(r.session?.truncated), (el) => el.child(div().text_size(12).text_color(t.dim).child("（ログが大きいため末尾だけを読んでいる）"))),
       this.reasonBox(t, r, now),
-      (wide ? h_flex().gap(10).items_start() : v_flex().gap(10))
-        .child(this.usageBox(t, r).flex_1().min_w(0))
-        .child(this.activityBox(t, r).flex_1().min_w(0)),
+      meters.length ? (wide ? h_flex().gap(10).items_start() : v_flex().gap(10)).children(meters.map((m) => m.flex_1().min_w(0))) : null,
       // Without a plan there is nothing to show progress against: no box.
-      r.plan.length ? this.planBox(t, r) : null,
-      this.turnsBox(t, r),
-      this.timelineBox(t, r),
-      this.box(t, "最終返信", [div().whitespace_normal().text_size(12.5).child(r.last_reply ?? "—")]),
+      show.plan && r.plan.length ? this.planBox(t, r) : null,
+      show.turns ? this.turnsBox(t, r) : null,
+      show.timeline ? this.timelineBox(t, r) : null,
+      show.last_reply ? this.box(t, "最終返信", [div().whitespace_normal().text_size(12.5).child(r.last_reply ?? "—")]) : null,
     ];
     return v_flex().id("detail").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.detail).p(14).gap(10).children(sections.filter(Boolean));
   }

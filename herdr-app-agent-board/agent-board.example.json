@@ -1,0 +1,15 @@
+{
+  "drawer": { "show": true },
+  "badge": { "show": true },
+  "card": { "sparkline": true, "elapsed": true, "tokens": true },
+  "detail": {
+    "preset": "full",
+    "usage": true,
+    "activity": true,
+    "turns": true,
+    "timeline": true,
+    "last_reply": true
+  },
+  "spaces": { "git_diff": true },
+  "refresh": { "board_seconds": 2, "drawer_seconds": 5 }
+}

@@ -4,7 +4,8 @@
 // copies, so the cache lives here; a small shared value tells the other copies
 // to redraw when a new feed arrives.
 
-import { exec, home, appHome, setShared, setBadge } from "herdr";
+import { exec, home, appHome, readTextFile, setShared, setBadge } from "herdr";
+import { FILE, parseConfig } from "./config.js";
 
 const hub = {
   feed: null,
@@ -14,6 +15,12 @@ const hub = {
   loadedAt: 0,
   bin: null,
   badge: undefined,
+  // agent-board.json: the parsed settings, the reasons parts were ignored,
+  // and the text they came from (to re-parse only when it changes).
+  config: parseConfig(null).config,
+  configErrors: [],
+  configText: undefined,
+  configReading: false,
 };
 
 // Where `herdr-agent-board` may be: built beside this mod (the repo), or installed.
@@ -85,9 +92,39 @@ async function load() {
   return { error: `herdr-agent-board が見つからない（${tried.join(" / ")}）` };
 }
 
-/** NEEDS YOU on the Dock icon, set once per change whichever copy notices it. */
+/**
+ * Re-read agent-board.json. Called on every copy's poll tick, so a saved
+ * change shows within a second; only a changed text is parsed again, and
+ * then every copy redraws.
+ */
+export function reloadConfig(cx) {
+  if (hub.configReading) return;
+  hub.configReading = true;
+  cx.spawn(async (cx) => {
+    let text = null;
+    try {
+      text = await readTextFile(`${appHome()}/${FILE}`);
+    } catch (err) {
+      text = null;
+    } finally {
+      hub.configReading = false;
+    }
+    if (text === hub.configText) return;
+    hub.configText = text;
+    const { config, errors } = parseConfig(text);
+    hub.config = config;
+    hub.configErrors = errors;
+    setShared("agent-board.config-at", Date.now());
+    cx.notify();
+  });
+}
+
+/**
+ * NEEDS YOU on the Dock icon, set once per change whichever copy notices it.
+ * With badge.show off, a badge already shown is cleared.
+ */
 export function showBadge(needsYou) {
-  const text = needsYou > 0 ? String(needsYou) : null;
+  const text = hub.config.badge.show && needsYou > 0 ? String(needsYou) : null;
   if (hub.badge === text) return;
   hub.badge = text;
   setBadge(text);
