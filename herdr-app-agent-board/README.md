@@ -127,6 +127,48 @@ herdr-app do layout.clone '{"name":"main","as":"my-main"}'
 
 NEEDS YOU の件数を Dock のアイコンのバッジ（`setBadge`）に出し、0 件なら消します。件数が変わったときに 1 回だけ設定します（引き出しとボードが両方開いていても、設定は共有の 1 か所から）。バッジは開いている引き出しかボードが更新するので、どちらも開いていないあいだは最後の件数のまま残ります。引き出しをレイアウトに置いておけば常に更新されます。macOS 以外では Herdr App がバッジを無視します。
 
+## 設定ファイル
+
+`~/.config/herdr-app/agent-board.json`（Herdr App のホーム直下）で表示を切り替えます。ファイルが無ければすべて既定値で動きます。全項目を既定値で書いた例が [`agent-board.example.json`](agent-board.example.json) です。必要な項目だけ書けばよく、書かなかった項目は既定値になります。
+
+```json
+{
+  "card": { "sparkline": false, "tokens": false },
+  "detail": { "preset": "short" }
+}
+```
+
+| 項目 | 型 | 既定 | 内容 |
+|---|---|---|---|
+| `drawer.show` | 真偽値 | `true` | `false` なら引き出しの中身を描かない（下の注を参照） |
+| `badge.show` | 真偽値 | `true` | `false` なら Dock のバッジを出さず、出ているバッジも消す |
+| `card.sparkline` | 真偽値 | `true` | カード 1 行目の活動のスパークライン（ボードのカード） |
+| `card.elapsed` | 真偽値 | `true` | カード 1 行目の経過（ボードと引き出しのカード） |
+| `card.tokens` | 真偽値 | `true` | カード 1 行目のトークン量（ボードのカード） |
+| `detail.preset` | `"full"` か `"short"` | `"full"` | `"full"` は下の各項目に従う。`"short"` は理由と最終返信だけ。見出し行と理由は常に出す |
+| `detail.usage` | 真偽値 | `true` | 詳細の使用量（`full` のとき） |
+| `detail.activity` | 真偽値 | `true` | 詳細の活動 30 分（`full` のとき） |
+| `detail.turns` | 真偽値 | `true` | 詳細のターン（`full` のとき） |
+| `detail.timeline` | 真偽値 | `true` | 詳細の Timeline（`full` のとき） |
+| `detail.last_reply` | 真偽値 | `true` | 詳細の最終返信（`full` のとき。`short` では常に出す） |
+| `spaces.git_diff` | 真偽値 | `true` | `false` ならスペース表示で git を実行しない（表示だけでなく実行も止める） |
+| `refresh.board_seconds` | 数（1〜60） | `2` | ボードが feed を取り直す間隔（秒） |
+| `refresh.drawer_seconds` | 数（1〜60） | `5` | 引き出しが feed を取り直す間隔（秒） |
+
+計画の枠は今までどおり、計画の記録があるときだけ出します（`short` では出しません）。状態が変わったときの即時の取り直しは、間隔の設定にかかわらず行います。
+
+**反映**: 保存すると開き直さずに 1 秒以内に効きます。各コピーが 1 秒ごとにこのファイルを読み、中身が変わったときだけ解釈し直します（ウィンドウが隠れているあいだも読みます。feed の取り直しは止まります）。
+
+**誤り**: JSON として読めない、知らない項目、型や範囲が合わない項目は無視し、その項目は既定値で動きます。正しい項目はそのまま効きます。理由はボードのフッターの右側（引き出しでは見出しの横）に黄色で短く出ます。例:
+
+```
+設定: drawer.show が真偽値でない、refresh.board_seconds は 1〜60 秒、知らない項目 colors
+```
+
+**引き出しを枠ごと消す**: `drawer.show: false` は中身を描かないだけで、レイアウトの floating ブロックは残ります。枠ごと消すには `herdr-app do layout.switch --name main` で標準のレイアウトに戻すか、my-main.json から `floating` を取り除きます（上の「元に戻す」）。
+
+設定の読み込みと検証は `config.js` にあり、描画から分けています。`node --test herdr-app-agent-board/tests` で単体に確かめられます。
+
 ## feed の仕組み
 
 ```
@@ -136,7 +178,7 @@ exec("herdr-agent-board", ["feed"]) ─┘
    └ hc ls/get → トランスクリプトと board.jsonl → 分類 → JSON
 ```
 
-- 状態は `agents()` で受け、変化があればすぐ、それ以外は 2 秒ごと（引き出しだけなら 5 秒ごと）に `herdr-agent-board feed` を呼びます。同時に開いているコピーどうしは 1 本の feed を共有します。ウィンドウが隠れているあいだは呼ばず、見えたら取り直します
+- 状態は `agents()` で受け、変化があればすぐ、それ以外は 2 秒ごと（引き出しだけなら 5 秒ごと。設定の `refresh.*` で変えられる）に `herdr-agent-board feed` を呼びます。同時に開いているコピーどうしは 1 本の feed を共有します。ウィンドウが隠れているあいだは呼ばず、見えたら取り直します
 - 分類は Rust 側（TUI 版と同じ規則）だけが行います。`agents()` の状態が feed より新しいあいだは、その Agent を状態のグループ（blocked なら NEEDS YOU）に仮に置き、次の feed で正します
 
 ### 分類
