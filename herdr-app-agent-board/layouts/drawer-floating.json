@@ -1,0 +1,11 @@
+{
+  "floating": [
+    {
+      "id": "agent-board-drawer",
+      "content": { "mod": "agent-board", "props": { "view": "drawer" } },
+      "edge": "right",
+      "align": "center",
+      "peek": 52
+    }
+  ]
+}

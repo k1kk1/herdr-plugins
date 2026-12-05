@@ -92,6 +92,37 @@ keys.json は一度でも編集すると以後の既定の追加が自動では�
 | `v` | エージェント表示へ |
 | `Esc` / `q` | 閉じる |
 
+## 右端の引き出し
+
+レイアウトの floating ブロックに `props: {"view": "drawer"}` で置くと、ウィンドウの端に引き出しとして出ます。分類・色・アイコン・カードの文言はボードと同じです。
+
+- 閉じているとき（peek の 52px）: 一番上に NEEDS YOU の件数、その下に Agent ごとの状態の色とアイコンを 1 行ずつ。並びはボードの一覧と同じグループ順
+- 開いたとき（ポインターを載せると約 300px に広がる）: 1 行のカード（CL/CX 札・見出し・経過、2 行目に宣言の理由か最終返信の冒頭）。クリックでその Agent へ移動（`agent.focus`）。一番下の「ボードを開く」でボードの dialog を開く
+- 描くレイアウトは 1 つだけで、hover では変えません。状態の列は端の側（右端なら各行の右）に置くので、閉じていても見えます。`placement().vertical` が false（上下の端）のときは横 1 行の帯にします
+- feed は 5 秒ごとと状態が変わったときに取り直します。ボードの dialog と同時に開いていても、feed は 1 本だけ走らせて結果を共有します（`hub.js`）
+
+### レイアウトへの組み込み
+
+Herdr の標準レイアウト（`main`）は書き換えず、複製に足します。
+
+```sh
+herdr-app do layout.clone '{"name":"main","as":"my-main"}'
+```
+
+`~/.config/herdr-app/layouts/my-main.json` の root（一番外のノード）に、[`layouts/drawer-floating.json`](layouts/drawer-floating.json) の `floating` を足します。
+
+```json
+"floating": [
+  { "id": "agent-board-drawer",
+    "content": { "mod": "agent-board", "props": { "view": "drawer" } },
+    "edge": "right", "align": "center", "peek": 52 }
+]
+```
+
+`layout.clone` は複製したレイアウトに切り替えます。切り替わっていなければ `herdr-app do layout.switch --name my-main` で切り替えます。
+
+**元に戻す**: `herdr-app do layout.switch --name main`（または `ctrl-shift-l` でレイアウトを巡回）。引き出しを消すだけなら my-main.json から `floating` を取り除きます。my-main ごと要らなければ、main に切り替えてから `layouts/my-main.json` を消します。
+
 ## feed の仕組み
 
 ```
@@ -101,7 +132,7 @@ exec("herdr-agent-board", ["feed"]) ─┘
    └ hc ls/get → トランスクリプトと board.jsonl → 分類 → JSON
 ```
 
-- 状態は `agents()` で受け、変化があればすぐ、それ以外は 2 秒ごとに `herdr-agent-board feed` を呼びます。ウィンドウが隠れているあいだは呼ばず、見えたら取り直します
+- 状態は `agents()` で受け、変化があればすぐ、それ以外は 2 秒ごと（引き出しだけなら 5 秒ごと）に `herdr-agent-board feed` を呼びます。同時に開いているコピーどうしは 1 本の feed を共有します。ウィンドウが隠れているあいだは呼ばず、見えたら取り直します
 - 分類は Rust 側（TUI 版と同じ規則）だけが行います。`agents()` の状態が feed より新しいあいだは、その Agent を状態のグループ（blocked なら NEEDS YOU）に仮に置き、次の feed で正します
 
 ### 分類
