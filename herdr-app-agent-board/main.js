@@ -5,12 +5,15 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, exec, home, appHome, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window } from "herdr";
+import { agents, spaces, nextCommand, exec, home, appHome, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
+import { SHOWN, summaries, parseShortstat, shortFolder } from "./spaces.js";
 
 const POLL_MS = 2000;
 const SPLIT_WIDTH = 900;
 const SPINNER = ["◐", "◓", "◑", "◒"];
+// git diff per space folder: at most this often, and only while the space view shows.
+const GIT_MS = 30000;
 
 // Where `herdr-agent-board` may be: built beside this mod (the repo), or installed.
 function binaries() {
@@ -34,6 +37,12 @@ export default class AgentBoard extends View {
     this.selected = initial?.select ?? null;
     this.detailOpen = false;
     this.section = 0;
+    // "agents" (the default on open) or "spaces"; `spaceFilter` narrows the agents to one space.
+    this.mode = initial?.view === "spaces" ? "spaces" : "agents";
+    this.spaceFilter = null;
+    this.selectedSpace = null;
+    // `${machine}|${folder}` → { at, stat: {files, added, removed} | null, running }.
+    this.git = {};
     this.width = 0;
     this.list = ScrollHandle.new();
     this.detail = ScrollHandle.new();
@@ -41,6 +50,17 @@ export default class AgentBoard extends View {
     this.handle.focus();
     if (checking()) return;
     cx.timer.after(300, () => this.handle.focus());
+    // `agent-board.spaces` / `agent-board.agents` (keys.json, palette, herdr-app do) switch the view.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c === "focus") this.handle.focus();
+        else if (c === "spaces" || c === "agents") this.setMode(c);
+        else if (c === "toggle") this.setMode(this.mode === "spaces" ? "agents" : "spaces");
+        else continue;
+        cx.notify();
+      }
+    });
     this.refresh(cx);
     cx.timer.every(POLL_MS, (cx) => {
       if (window()?.visible === false) return;
@@ -120,8 +140,18 @@ export default class AgentBoard extends View {
       this.signature = signature;
       if (!checking() && this.loadedAt) this.refresh(cx);
     }
-    const list = rows(live, this.feed, this.error, now);
+    const all = rows(live, this.feed, this.error, now);
+    const spaceList = spaces();
+    if (this.spaceFilter && !spaceList.some((s) => s.id === this.spaceFilter)) this.spaceFilter = null;
+    const list = this.spaceFilter ? all.filter((r) => r.live?.space === this.spaceFilter) : all;
     setAgentOrder(list.map((r) => r.address));
+    const spaceRows = summaries(spaceList, all, now);
+    let spaceIndex = spaceRows.findIndex((s) => s.id === this.selectedSpace);
+    if (spaceIndex < 0) spaceIndex = Math.max(0, spaceRows.findIndex((s) => s.active));
+    const space = spaceRows[spaceIndex];
+    this.selectedSpace = space?.id ?? null;
+    const bySpace = this.mode === "spaces";
+    if (bySpace && !checking()) this.refreshGit(cx, spaceRows, now);
     let index = list.findIndex((r) => r.address === this.selected);
     if (index < 0) index = 0;
     const row = list[index];
@@ -149,7 +179,28 @@ export default class AgentBoard extends View {
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         const k = e.key;
-        if (k === "escape" || k === "q") {
+        if (bySpace) {
+          if (k === "escape" || k === "q") this.close();
+          else if (k === "down" || k === "j" || k === "up" || k === "k") {
+            const by = k === "down" || k === "j" ? 1 : -1;
+            const next = spaceRows[Math.min(spaceRows.length - 1, Math.max(0, spaceIndex + by))];
+            if (next) this.selectedSpace = next.id;
+            this.list.scroll_to_item(Math.max(0, spaceRows.indexOf(next)));
+          } else if (k === "enter") this.openSpace(space);
+          else if (k === "s") this.showSpace(space);
+          else if (k === "v") this.setMode("agents");
+          else if (k === "r") this.refresh(cx);
+          else return;
+          cx.stop_propagation();
+          cx.notify();
+          return;
+        }
+        if (k === "escape" && this.spaceFilter && !showDetail) {
+          // Back from one space's agents to the spaces.
+          this.spaceFilter = null;
+          this.mode = "spaces";
+        } else if (k === "v") this.setMode("spaces");
+        else if (k === "escape" || k === "q") {
           if (showDetail && k === "escape") this.detailOpen = false;
           else this.close();
         } else if (k === "down" || k === "j") move(1, cx);
@@ -174,14 +225,16 @@ export default class AgentBoard extends View {
       .text_size(13)
       .text_color(t.foreground)
       .child(this.header(t, list))
-      .child(h_flex().flex_1().min_h(0).w_full().overflow_hidden()
+      .child(this.modeBar(t, spaceList))
+      .when(bySpace, (el) => el.child(this.spacesView(t, spaceRows, spaceIndex, now).flex_1().min_h(0)))
+      .when(!bySpace, (el) => el.child(h_flex().flex_1().min_h(0).w_full().overflow_hidden()
         .when(split, (el) => el
           .child(this.listView(t, list, index, now).w(Math.max(380, Math.floor(this.width * 0.45))).flex_none())
           .child(div().w(1).h_full().bg(t.border).flex_none())
           .child(this.detailView(t, row, now).flex_1().min_w(0)))
         .when(!split && !showDetail, (el) => el.child(this.listView(t, list, index, now).flex_1().min_w(0)))
-        .when(showDetail, (el) => el.child(this.detailView(t, row, now).flex_1().min_w(0))))
-      .child(this.footer(t, split, showDetail));
+        .when(showDetail, (el) => el.child(this.detailView(t, row, now).flex_1().min_w(0)))))
+      .child(this.footer(t, split, showDetail, bySpace));
   }
 
   // The list's direct children are group headings and cards, in order.
@@ -212,16 +265,132 @@ export default class AgentBoard extends View {
           .child(`${LABEL[g]} ${n[g]}`)));
   }
 
-  footer(t, split, showDetail) {
-    const keys = showDetail
+  footer(t, split, showDetail, bySpace) {
+    const back = this.spaceFilter ? "Esc スペースへ  " : "";
+    const keys = bySpace
+      ? "↑↓ / j k 選択  Enter・クリック そのスペースのエージェント  s スペースへ切り替え  v エージェント表示  r 再読込  Esc 閉じる"
+      : showDetail
       ? "Esc 一覧へ  PgUp/PgDn 詳細を送る  Enter 移動  q 閉じる"
       : split
-        ? "↑↓ / j k 選択  Enter・クリック 移動  PgUp/PgDn 詳細を送る  r 再読込  Esc 閉じる"
-        : "↑↓ / j k 選択  Tab 詳細  Enter・クリック 移動  r 再読込  Esc 閉じる";
+        ? `↑↓ / j k 選択  Enter・クリック 移動  PgUp/PgDn 詳細を送る  v スペース表示  r 再読込  ${back || "Esc 閉じる"}`
+        : `↑↓ / j k 選択  Tab 詳細  Enter・クリック 移動  v スペース表示  r 再読込  ${back || "Esc 閉じる"}`;
     const state = this.error ? `feed: ${this.error}` : this.feed ? "● live" : "読み込み中…";
     return h_flex().h(28).flex_none().px(16).gap(12).items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
       .child(div().flex_1().truncate().child(keys))
       .child(div().max_w(360).truncate().text_color(this.error ? t.ansi1 : t.dim).child(state));
+  }
+
+  setMode(mode) {
+    this.mode = mode;
+    if (mode === "agents") this.spaceFilter = null;
+    this.list.scroll_to_item(0);
+  }
+
+  /** Enter on a space: its agents only, in the agent view. */
+  openSpace(s) {
+    if (!s) return;
+    this.spaceFilter = s.id;
+    this.mode = "agents";
+    this.selected = null;
+    this.list.scroll_to_item(0);
+  }
+
+  /** `s` on a space: show that space in Herdr (space.select) and close. */
+  showSpace(s) {
+    if (!s) return;
+    this.close();
+    run("space.select", { id: s.id });
+  }
+
+  // `git diff --shortstat HEAD` (working tree and index against HEAD) per
+  // space folder, read-only and without optional locks, at most every GIT_MS.
+  refreshGit(cx, spaceRows, now) {
+    for (const s of spaceRows) {
+      if (!s.folder) continue;
+      const key = `${s.machine ?? ""}|${s.folder}`;
+      const entry = this.git[key];
+      if (entry && (entry.running || now - entry.at < GIT_MS)) continue;
+      this.git[key] = { at: now, stat: entry?.stat ?? null, running: true };
+      cx.spawn(async (cx) => {
+        let stat = null;
+        try {
+          const r = await exec("git", ["--no-optional-locks", "-C", s.folder, "diff", "--shortstat", "HEAD"], { on: s.machine, timeout: 10000 });
+          if (r.code === 0) stat = parseShortstat(r.stdout);
+        } catch {}
+        this.git[key] = { at: Date.now(), stat, running: false };
+        cx.notify();
+      });
+    }
+  }
+
+  modeBar(t, spaceList) {
+    const pill = (id, label, on, click) => div().id(id).px(10).h(22).rounded(5).flex().items_center().text_size(12)
+      .bg(on ? t.selected : t.background).text_color(on ? t.foreground : t.muted).when(on, (el) => el.font_semibold())
+      .cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => { click(); cx.notify(); }).child(label);
+    const filtered = this.spaceFilter ? spaceList.find((s) => s.id === this.spaceFilter) : null;
+    return h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
+      .child(pill("mode-agents", "エージェント", this.mode === "agents" && !filtered, () => this.setMode("agents")))
+      .child(pill("mode-spaces", "スペース", this.mode === "spaces", () => this.setMode("spaces")))
+      .when(Boolean(filtered), (el) => el
+        .child(div().w(8))
+        .child(div().id("filter-chip").px(8).h(22).rounded(5).flex().items_center().gap(6).bg(t.selected).text_size(12)
+          .cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { this.spaceFilter = null; this.mode = "spaces"; cx.notify(); })
+          .child(div().font_semibold().child(`スペース: ${filtered?.name ?? ""}`))
+          .child(div().text_color(t.dim).child("×"))));
+  }
+
+  spacesView(t, spaceRows, index, now) {
+    const children = spaceRows.map((s, i) => this.spaceCard(t, s, i === index, now));
+    if (!spaceRows.length) children.push(div().p(16).text_color(t.dim).child("スペースはありません。"));
+    return v_flex().id("spaces").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.list).py(8).gap(6).children(children);
+  }
+
+  spaceCard(t, s, selected, now) {
+    const color = s.group ? groupColor(t, s.group) : t.dim;
+    const folder = shortFolder(s.folder, home());
+    const git = this.git[`${s.machine ?? ""}|${s.folder}`]?.stat;
+    const counts = SHOWN.filter((g) => s.counts[g] > 0);
+    const sparkColor = s.stalled ? t.ansi3 : s.counts.working ? t.working ?? t.ansi2 : t.dim;
+    return v_flex()
+      .id(`space-${s.id}`)
+      .mx(8)
+      .px(12)
+      .py(8)
+      .gap(5)
+      .rounded(6)
+      .border_l(3)
+      .border_color(selected ? color : color + "66")
+      .bg(selected ? t.selected : t.background)
+      .hover((el) => el.bg(selected ? t.selected : t.hover))
+      .cursor_pointer()
+      .on_click((_e, cx) => { this.openSpace(s); cx.notify(); })
+      // 2. The heading: the space's color, name, folder, branch and machine.
+      .child(h_flex().gap(8).items_center()
+        .child(div().size(9).rounded(5).flex_none().bg(color))
+        .child(div().flex_none().font_semibold().text_size(14).child(s.name))
+        .when(Boolean(s.machine), (el) => el.child(div().flex_none().text_color(t.ansi4).child(`@${s.machine}`)))
+        .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.dim)
+          .child([folder, s.branch ? `⎇ ${s.branch}` : null].filter(Boolean).join("  ")))
+        // 5. The size of the uncommitted change, when the folder is a git repo.
+        .when(Boolean(git), (el) => el.child(h_flex().flex_none().gap(6).text_size(12)
+          .child(div().text_color(t.muted).child(`${git.files} files`))
+          .child(div().text_color(t.ansi2).child(`+${git.added}`))
+          .child(div().text_color(t.ansi1).child(`−${git.removed}`))))
+        // 4. Activity of every agent in it, summed, and how many have stalled.
+        .child(this.bars(s.activity, 3, 14, sparkColor, t))
+        .when(s.stalled > 0, (el) => el.child(div().flex_none().text_size(12).text_color(t.ansi3).child(`停滞 ${s.stalled}`))))
+      // 1. The counts by group, and the longest wait among those needing you.
+      .child(h_flex().pl(17).gap(10).items_center().text_size(12)
+        .when(!s.agents, (el) => el.child(div().text_color(t.dim).child("エージェントなし")))
+        .children(counts.map((g) => h_flex().gap(4).items_center()
+          .child(div().text_color(groupColor(t, g)).font_bold().child(String(s.counts[g])))
+          .child(div().text_color(t.muted).child(LABEL[g]))))
+        .when(Boolean(s.longestWait), (el) => el.child(div().text_color(groupColor(t, "needs_you")).child(`最長 ${s.longestWait} 待ち`))))
+      // 3. The last move: the newest reply in the space and when.
+      .child(h_flex().pl(17).gap(8).text_size(12).text_color(t.dim)
+        .child(div().flex_none().child(s.last ? s.last.clock : "—"))
+        .child(div().flex_1().min_w(0).truncate().child(s.last ? s.last.text : "")));
   }
 
   listView(t, list, index, now) {

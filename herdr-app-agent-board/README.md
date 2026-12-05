@@ -32,7 +32,10 @@ Mod は `herdr-agent-board` を次の順に探し、最初に動いたものを�
 
 - コマンドパレットの **Agent Board**（`mod.json` の `palette`）
 - `herdr-app do mod.open --name agent-board`（もう一度で閉じる）
-- タブとして: `tab.new {mod: "agent-board", props: {select: "t3"}}`。`select` は最初に選ぶ Agent のアドレス（省略可）
+- タブとして: `tab.new {mod: "agent-board", props: {select: "t3", view: "spaces"}}`。`select` は最初に選ぶ Agent のアドレス、`view: "spaces"` はスペース表示で開く指定（どちらも省略可）
+- 開いているボードの表示の切り替え: `herdr-app do agent-board.spaces`・`agent-board.agents`・`agent-board.toggle`（keys.json の割り当てにも使える）
+
+開いたときはエージェント表示です。
 
 dialog の大きさはウィンドウの 92%×88% です（`mod.json` の `overlay`）。
 
@@ -59,12 +62,35 @@ keys.json は一度でも編集すると以後の既定の追加が自動では�
 | `↑` `↓` / `j` `k` | 選択を移動 |
 | `Enter`・クリック | `agent.focus {terminal}` で移動してボードを閉じる |
 | `Tab` / `→` | 詳細を開く（狭い画面） |
+| `v` | スペース表示へ（スペースで絞り込み中は `Esc` でスペース表示へ戻る） |
 | `Esc` | 閉じる（狭い画面の詳細では一覧へ戻る） |
 | `q` | 閉じる |
 | `PgUp` `PgDn` / `J` `K` | 詳細を枠ごとに送る |
 | `r` | 今すぐ再読込 |
 
 一覧の並びは `setAgentOrder` で Herdr に渡すので、`agent.next`・`agent.prev` もボードの順になります。
+
+### スペース表示
+
+一覧の上の「エージェント／スペース」で切り替えます（`v` でも切り替わります）。スペース表示は Herdr App のスペースごとに 1 枚のカードを並べます。どれも `spaces()`・`agents()` と feed の行を数えただけの値です。
+
+| 欄 | 内容 |
+|---|---|
+| 見出し | 状態色・スペース名・フォルダー・ブランチ・別マシンなら `@machine`。状態色はスペース内でいちばん急ぐ Agent のグループ（NEEDS YOU > STOPPED > WAITING ON OTHERS > WORKING > DONE > IDLE） |
+| 件数と最長待ち | グループごとの件数（0 件のグループは出さない）と、NEEDS YOU の中でいちばん長い待ち時間（Herdr が状態の変化を見た時刻から） |
+| 最後の動き | スペース内でいちばん新しい返信の時刻と冒頭 |
+| 活動と停滞 | スペース内の全 Agent を足した直近 30 分の活動（1 分ごと）と、停滞している Agent の数 |
+| git の差分 | スペースのフォルダーで `git --no-optional-locks diff --shortstat HEAD` を実行した結果（変更ファイル数・追加・削除。作業ツリーとインデックスを HEAD と比べる）。git でないフォルダーや失敗したときは出さない。スペース表示を出しているあいだだけ、フォルダーごとに 30 秒に 1 回まで実行する |
+
+計画の進捗の合算・使用量の合計・スペース間の依存は出しません。
+
+| キー | 動作（スペース表示） |
+|---|---|
+| `↑` `↓` / `j` `k` | 選択を移動 |
+| `Enter`・クリック | そのスペースの Agent だけに絞ったエージェント表示へ（`Esc` で絞り込みを解いてスペース表示へ戻る） |
+| `s` | そのスペースを Herdr App で表示して閉じる（`space.select {id}`） |
+| `v` | エージェント表示へ |
+| `Esc` / `q` | 閉じる |
 
 ## feed の仕組み
 
