@@ -95,6 +95,9 @@ pub struct Usage {
     pub total: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplySource { Claude, CodexEvent, CodexResponse }
+
 #[derive(Debug)]
 pub struct Session {
     pub kind: Kind,
@@ -110,6 +113,8 @@ pub struct Session {
     pub usage: Usage,
     /// Counts derived while reading the transcript stream, by epoch minute.
     activity: BTreeMap<i64, u32>,
+    /// Codex emits the same reply in both response_item and event_msg.
+    activity_reply: Option<(String, i64, ReplySource)>,
     tail: Tail,
     /// Claude repeats a message's usage on every content block of it.
     seen_messages: HashSet<String>,
@@ -130,6 +135,7 @@ impl Session {
             last_reply: None,
             usage: Usage::default(),
             activity: BTreeMap::new(),
+            activity_reply: None,
             tail: Tail::new(path),
             seen_messages: HashSet::new(),
         }
@@ -186,21 +192,23 @@ impl Session {
     }
 
     fn event(&mut self, at: Option<i64>, kind: EventKind, text: String) {
-        let timestamped = at.is_some();
+        if kind == EventKind::Tool { self.count_activity(at); }
         let at = at.or(self.last_event).unwrap_or(0);
         self.last_event = Some(self.last_event.map_or(at, |last| last.max(at)));
-        if timestamped && at > 0 && matches!(kind, EventKind::Tool | EventKind::Reply) {
-            let minute = at.div_euclid(60);
-            *self.activity.entry(minute).or_default() += 1;
-            // Keep a bounded window independent of the capped timeline.
-            if let Some(&newest) = self.activity.keys().next_back() {
-                self.activity.retain(|&m, _| m >= newest - 29);
-            }
-        }
         self.timeline.push(Event { at, kind, text });
         if self.timeline.len() > TIMELINE_CAP {
             let excess = self.timeline.len() - TIMELINE_CAP;
             self.timeline.drain(..excess);
+        }
+    }
+
+    fn count_activity(&mut self, at: Option<i64>) {
+        let Some(at) = at.filter(|&at| at > 0) else { return };
+        let minute = at.div_euclid(60);
+        *self.activity.entry(minute).or_default() += 1;
+        // Keep a bounded window independent of the capped timeline.
+        if let Some(&newest) = self.activity.keys().next_back() {
+            self.activity.retain(|&m, _| m >= newest - 29);
         }
     }
 
@@ -223,9 +231,22 @@ impl Session {
         }
     }
 
-    fn reply(&mut self, at: Option<i64>, text: String) {
+    fn reply(&mut self, at: Option<i64>, text: String, source: ReplySource) {
         if text.trim().is_empty() {
             return;
+        }
+        let duplicate = match (&self.activity_reply, at) {
+            (Some((last, when, last_source)), Some(at)) => {
+                source != ReplySource::Claude && *last_source != ReplySource::Claude
+                    && source != *last_source && last == &text && at.abs_diff(*when) <= 5
+            }
+            _ => false,
+        };
+        if duplicate {
+            self.activity_reply = None;
+        } else {
+            self.count_activity(at);
+            self.activity_reply = at.map(|when| (text.clone(), when, source));
         }
         if let Some(turn) = self.turns.last_mut() {
             turn.reply = Some(text.clone());
@@ -298,7 +319,7 @@ impl Session {
                     match block.get("type").and_then(Value::as_str) {
                         Some("text") => {
                             let text = block.get("text").and_then(Value::as_str).unwrap_or("");
-                            self.reply(at, text.to_string());
+                            self.reply(at, text.to_string(), ReplySource::Claude);
                         }
                         Some("tool_use") => {
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("?");
@@ -419,12 +440,12 @@ impl Session {
                 }
                 Some("agent_message") => {
                     let text = payload.get("message").and_then(Value::as_str).unwrap_or("");
-                    self.reply(at, text.to_string());
+                    self.reply(at, text.to_string(), ReplySource::CodexEvent);
                 }
                 Some("task_complete") => {
                     if let Some(text) = payload.get("last_agent_message").and_then(Value::as_str) {
                         if self.last_reply.as_deref() != Some(text) {
-                            self.reply(at, text.to_string());
+                            self.reply(at, text.to_string(), ReplySource::CodexEvent);
                         } else if let Some(turn) = self.turns.last_mut() {
                             turn.reply = Some(text.to_string());
                         }
@@ -454,7 +475,7 @@ impl Session {
                     let text = codex_text(&payload["content"]);
                     match payload.get("role").and_then(Value::as_str) {
                         Some("user") => self.codex_prompt(at, &text),
-                        Some("assistant") => self.reply(at, text),
+                        Some("assistant") => self.reply(at, text, ReplySource::CodexResponse),
                         _ => {}
                     }
                 }
@@ -779,13 +800,25 @@ mod tests {
     }
 
     #[test]
+    fn codex_reply_mirrors_are_only_counted_once() {
+        let s = codex(&[
+            r#"{"timestamp":"2026-11-21T01:00:01Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"hello"}]}}"#,
+            r#"{"timestamp":"2026-11-21T01:00:02Z","type":"event_msg","payload":{"type":"agent_message","message":"hello"}}"#,
+            r#"{"timestamp":"2026-11-21T01:00:03Z","type":"event_msg","payload":{"type":"agent_message","message":"next"}}"#,
+            r#"{"timestamp":"2026-11-21T01:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"text":"next"}]}}"#,
+        ]);
+        assert_eq!(s.activity(time::parse("2026-11-21T01:00:30Z").unwrap(), 1), vec![2]);
+        assert_eq!(s.timeline.len(), 4); // The existing timeline is unchanged.
+    }
+
+    #[test]
     fn activity_is_not_limited_by_timeline_capacity() {
         let mut session = Session::open(Kind::Codex, "id", "/nonexistent");
         let at = time::parse("2026-11-21T01:00:00Z").unwrap();
         for _ in 0..700 { session.event(Some(at), EventKind::Tool, String::new()); }
         assert_eq!(session.timeline.len(), TIMELINE_CAP);
         assert_eq!(session.activity(at, 1), vec![700]);
-        session.event(Some(at + 31 * 60), EventKind::Reply, String::new());
+        session.reply(Some(at + 31 * 60), "done".into(), ReplySource::CodexEvent);
         assert_eq!(session.activity.len(), 1);
     }
 
