@@ -5,7 +5,7 @@
 //! line is read defensively — an unknown or malformed line is skipped, never
 //! an error.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
@@ -108,6 +108,8 @@ pub struct Session {
     pub plan: Vec<PlanItem>,
     pub last_reply: Option<String>,
     pub usage: Usage,
+    /// Counts derived while reading the transcript stream, by epoch minute.
+    activity: BTreeMap<i64, u32>,
     tail: Tail,
     /// Claude repeats a message's usage on every content block of it.
     seen_messages: HashSet<String>,
@@ -127,6 +129,7 @@ impl Session {
             plan: Vec::new(),
             last_reply: None,
             usage: Usage::default(),
+            activity: BTreeMap::new(),
             tail: Tail::new(path),
             seen_messages: HashSet::new(),
         }
@@ -163,6 +166,15 @@ impl Session {
         progress(&self.plan)
     }
 
+    /// Oldest to newest minute buckets, including the current minute.
+    pub fn activity(&self, now: i64, minutes: usize) -> Vec<u32> {
+        let end = now.div_euclid(60);
+        (0..minutes).map(|i| {
+            let minute = end - (minutes - 1 - i) as i64;
+            self.activity.get(&minute).copied().unwrap_or(0)
+        }).collect()
+    }
+
     pub fn feed(&mut self, line: &str) {
         let Ok(value) = serde_json::from_str::<Value>(line) else {
             return;
@@ -174,8 +186,17 @@ impl Session {
     }
 
     fn event(&mut self, at: Option<i64>, kind: EventKind, text: String) {
+        let timestamped = at.is_some();
         let at = at.or(self.last_event).unwrap_or(0);
         self.last_event = Some(self.last_event.map_or(at, |last| last.max(at)));
+        if timestamped && at > 0 && matches!(kind, EventKind::Tool | EventKind::Reply) {
+            let minute = at.div_euclid(60);
+            *self.activity.entry(minute).or_default() += 1;
+            // Keep a bounded window independent of the capped timeline.
+            if let Some(&newest) = self.activity.keys().next_back() {
+                self.activity.retain(|&m, _| m >= newest - 29);
+            }
+        }
         self.timeline.push(Event { at, kind, text });
         if self.timeline.len() > TIMELINE_CAP {
             let excess = self.timeline.len() - TIMELINE_CAP;
@@ -736,6 +757,36 @@ mod tests {
         assert_eq!(s.last_reply.as_deref(), Some("終わりました"));
         assert_eq!(s.timeline.first().unwrap().text, "再開して");
         assert_eq!(s.timeline.last().unwrap().kind, EventKind::Compact);
+    }
+
+    #[test]
+    fn activity_is_incremental_and_ignores_incomplete_lines() {
+        use std::io::Write;
+        let path = std::env::temp_dir().join(format!("board-activity-{}.jsonl", std::process::id()));
+        let first = r#"{"type":"assistant","timestamp":"2026-11-21T01:00:05Z","message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","name":"Bash"}]}}"#;
+        let second = r#"{"type":"assistant","timestamp":"2026-11-21T01:01:05Z","message":{"content":[{"type":"text","text":"done"}]}}"#;
+        std::fs::write(&path, format!("{first}\n{}", &second[..20])).unwrap();
+        let mut session = Session::open(Kind::Claude, "id", &path);
+        session.refresh().unwrap();
+        let now = time::parse("2026-11-21T01:01:10Z").unwrap();
+        assert_eq!(session.activity(now, 3), vec![0, 2, 0]);
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{}", &second[20..]).unwrap();
+        session.refresh().unwrap();
+        session.refresh().unwrap();
+        assert_eq!(session.activity(now, 3), vec![0, 2, 1]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn activity_is_not_limited_by_timeline_capacity() {
+        let mut session = Session::open(Kind::Codex, "id", "/nonexistent");
+        let at = time::parse("2026-11-21T01:00:00Z").unwrap();
+        for _ in 0..700 { session.event(Some(at), EventKind::Tool, String::new()); }
+        assert_eq!(session.timeline.len(), TIMELINE_CAP);
+        assert_eq!(session.activity(at, 1), vec![700]);
+        session.event(Some(at + 31 * 60), EventKind::Reply, String::new());
+        assert_eq!(session.activity.len(), 1);
     }
 
     #[test]
