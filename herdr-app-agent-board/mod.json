@@ -1,0 +1,8 @@
+{
+  "place": "none",
+  "title": "Agent Board",
+  "overlay": { "kind": "dialog", "width": 0.92, "height": 0.88 },
+  "palette": [
+    { "title": "Agent Board", "command": "mod.open", "args": { "name": "agent-board" }, "words": "agents board needs you status" }
+  ]
+}
