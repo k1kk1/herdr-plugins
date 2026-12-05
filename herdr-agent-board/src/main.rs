@@ -227,7 +227,7 @@ mod tests {
     //! Herdr (plus moving focus and opening its own popup), never touches the
     //! network, and writes files only where it has to.
 
-    const SOURCES: [(&str, &str); 10] = [
+    const SOURCES: [(&str, &str); 11] = [
         ("main.rs", include_str!("main.rs")),
         ("board.rs", include_str!("board.rs")),
         ("declare.rs", include_str!("declare.rs")),
@@ -238,6 +238,7 @@ mod tests {
         ("tail.rs", include_str!("tail.rs")),
         ("transcript.rs", include_str!("transcript.rs")),
         ("ui.rs", include_str!("ui.rs")),
+        ("ui/graphical_detail.rs", include_str!("ui/graphical_detail.rs")),
     ];
 
     /// Code before the file's test module, where fixtures may write freely.

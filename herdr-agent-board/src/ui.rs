@@ -18,9 +18,11 @@ use herdr_plugin_kit::layout::char_width;
 use herdr_plugin_kit::Result;
 
 use crate::board::{DeclState, Group, Model, Row};
-use crate::detail::{self, Line};
+use crate::detail;
 use crate::transcript::{Kind, Session};
 use crate::{poke, time};
+
+mod graphical_detail;
 
 /// How often transcripts are re-read without an event. Herdr only signals
 /// state changes; replies and tool calls in between arrive on this tick.
@@ -368,26 +370,22 @@ fn render(ui: &Ui, model: &Model, evented: bool, width: usize, height: usize, no
     let body = height.saturating_sub(2);
     let selected = ui.index(model);
     let split = width >= SPLIT_WIDTH;
-    let lines = model
-        .rows
-        .get(selected)
-        .map(|row| {
-            detail::lines(
-                row,
-                row.session.as_ref().and_then(|p| model.sessions.get(p)),
-                now,
-            )
-        })
-        .unwrap_or_default();
+    let view = model.rows.get(selected).map(|row| {
+        detail::View::new(
+            row,
+            row.session.as_ref().and_then(|p| model.sessions.get(p)),
+            now,
+        )
+    });
     if split {
         let left = (width * 45 / 100).max(40).min(width.saturating_sub(1));
         render_list(&mut frame, model, selected, now, 1, left, body);
         for y in 1..1 + body {
             frame.text(left, y, "│", 1, Style::fg(Color::DarkGrey));
         }
-        render_detail(
+        graphical_detail::render_detail(
             &mut frame,
-            &lines,
+            view.as_ref(),
             ui.detail_scroll,
             left + 1,
             1,
@@ -395,7 +393,15 @@ fn render(ui: &Ui, model: &Model, evented: bool, width: usize, height: usize, no
             body,
         );
     } else if ui.detail_open {
-        render_detail(&mut frame, &lines, ui.detail_scroll, 0, 1, width, body);
+        graphical_detail::render_detail(
+            &mut frame,
+            view.as_ref(),
+            ui.detail_scroll,
+            0,
+            1,
+            width,
+            body,
+        );
     } else {
         render_list(&mut frame, model, selected, now, 1, width, body);
     }
@@ -588,16 +594,21 @@ fn icon(group: Group, now: i64) -> char {
         Group::NeedsYou => '●',
         Group::WaitingOnOthers => '◔',
         Group::Stopped => '■',
-        Group::Working => ['◐', '◓', '◑', '◒'][now.div_euclid(2).rem_euclid(4) as usize],
+        Group::Working => ['◐', '◓', '◑', '◒']
+            [(now + time::local_offset(now)).div_euclid(2).rem_euclid(4) as usize],
         Group::Blocked => '▲',
         Group::Done => '✓',
         Group::Idle | Group::Other => '○',
     }
 }
 fn spark(session: Option<&Session>, now: i64) -> String {
+    spark_minutes(session, now, 10)
+}
+
+fn spark_minutes(session: Option<&Session>, now: i64, minutes: usize) -> String {
     let counts = session
-        .map(|s| s.activity(now, 10))
-        .unwrap_or_else(|| vec![0; 10]);
+        .map(|s| s.activity(now, minutes))
+        .unwrap_or_else(|| vec![0; minutes]);
     let max = counts.iter().copied().max().unwrap_or(0);
     let glyphs = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     counts
@@ -763,40 +774,6 @@ fn card(
     );
 }
 
-fn render_detail(
-    frame: &mut Frame,
-    lines: &[Line],
-    scroll: usize,
-    left: usize,
-    top: usize,
-    width: usize,
-    height: usize,
-) {
-    let mut wrapped = Vec::new();
-    for line in lines {
-        for piece in wrap(&line.text, width.saturating_sub(2)) {
-            wrapped.push(Line {
-                text: piece,
-                ..line.clone()
-            });
-        }
-    }
-    let scroll = scroll.min(wrapped.len().saturating_sub(1));
-    for (y, line) in wrapped.iter().skip(scroll).take(height).enumerate() {
-        let mut style = Style::fg(line.color.unwrap_or(Color::Reset));
-        if line.bold {
-            style = style.bold();
-        }
-        frame.text(
-            left + 1,
-            top + y,
-            &line.text,
-            width.saturating_sub(1),
-            style,
-        );
-    }
-}
-
 fn group_color(group: Group) -> Color {
     match group {
         Group::NeedsYou => Color::Yellow,
@@ -860,38 +837,18 @@ fn right(text: &str, width: usize) -> String {
     )
 }
 
-/// Break a line into pieces of at most `width` columns.
-fn wrap(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(8);
-    if text.is_empty() {
-        return vec![String::new()];
-    }
-    let mut out = Vec::new();
-    let mut current = String::new();
-    let mut used = 0;
-    for ch in text.chars() {
-        let w = char_width(ch);
-        if used + w > width {
-            out.push(std::mem::take(&mut current));
-            used = 0;
-        }
-        current.push(ch);
-        used += w;
-    }
-    out.push(current);
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const NOW_TEXT: &str = "2026-12-05T03:00:00Z";
+    const NOW_TEXT: &str = "2026-12-05T12:00:00Z";
 
-    fn fixture() -> (Model, Ui, i64) {
+    pub(super) fn fixture() -> (Model, Ui, i64) {
         use crate::declare::{DeclKind, Declaration};
         use std::path::PathBuf;
-        let now = time::parse(NOW_TEXT).unwrap();
+        // Local noon on the fixture date, with a deterministic animation frame.
+        let noon = time::parse(NOW_TEXT).unwrap();
+        let now = noon - time::local_offset(noon);
         let mut model = Model::new();
         let samples = [
             (
@@ -980,6 +937,59 @@ mod tests {
         {
             let path = PathBuf::from(format!("/fixture/{i}"));
             let mut session = Session::open(kind, format!("s{i}"), &path);
+            if i == 0 {
+                session.usage = crate::transcript::Usage {
+                    input: 28_000,
+                    output: 4_900,
+                    cache_read: 630_300,
+                    cache_write: 34_300,
+                    total: 39_300,
+                };
+                let at = time::format_rfc3339(now - 12 * 60);
+                session.feed(
+                    &serde_json::json!({"type":"user", "timestamp":at,
+                    "message":{"content":"スマホから Orca に接続できません"}})
+                    .to_string(),
+                );
+                let at = time::format_rfc3339(now - 11 * 60);
+                session.feed(&serde_json::json!({"type":"assistant", "timestamp":at,
+                    "message":{"content":[{"type":"text","text":"接続先のネットワークを確認してください。"}]}}).to_string());
+            }
+            if i == 3 {
+                use crate::transcript::PlanItem;
+                session.usage = crate::transcript::Usage {
+                    input: 300_000,
+                    output: 45_000,
+                    cache_read: 820_000,
+                    cache_write: 35_000,
+                    total: 1_200_000,
+                };
+                session.plan = [
+                    ("台帳を確認", "completed"),
+                    ("AIDD-023 を再計画", "completed"),
+                    ("AIDD-030 の判定器を実装", "in_progress"),
+                    ("テスト", "pending"),
+                    ("報告", "pending"),
+                ]
+                .into_iter()
+                .map(|(text, status)| PlanItem {
+                    id: None,
+                    text: text.into(),
+                    status: status.into(),
+                })
+                .collect();
+                let at = time::format_rfc3339(now - 10 * 60);
+                session.feed(
+                    &serde_json::json!({"type":"event_msg", "timestamp":at,
+                    "payload":{"type":"task_started"}})
+                    .to_string(),
+                );
+                session.feed(
+                    &serde_json::json!({"type":"event_msg", "timestamp":at,
+                    "payload":{"type":"user_message", "message":"次の AIDD を進めて"}})
+                    .to_string(),
+                );
+            }
             if i != 0 {
                 for minute in [9, 7, 4, 1, 0] {
                     let delta = if i == 4 { 12 * 60 } else { minute * 60 };
@@ -1003,7 +1013,7 @@ mod tests {
                         kind,
                         waiting_for: waiting_for.into(),
                         what: what.into(),
-                        since: "2026-12-05T02:55:00Z".into(),
+                        since: time::format_rfc3339(now - 5 * 60),
                         pane: None,
                     },
                     state,
@@ -1036,7 +1046,19 @@ mod tests {
         let (model, mut ui, now) = fixture();
         let wide = render(&ui, &model, true, 150, 42, now).snapshot();
         let narrow = render(&ui, &model, false, 90, 30, now).snapshot();
-        for (name, actual) in [("wide", wide), ("narrow", narrow)] {
+        ui.detail_open = true;
+        let narrow_detail = render(&ui, &model, false, 90, 30, now).snapshot();
+        ui.select(&model, 3);
+        let wide_plan = render(&ui, &model, true, 150, 42, now).snapshot();
+        assert!(narrow_detail.contains("理由"));
+        assert!(!narrow_detail.contains("WAITING ON OTHERS"));
+        assert!(wide_plan.contains("AIDD-030 の判定器を実装"));
+        for (name, actual) in [
+            ("wide", wide),
+            ("narrow", narrow),
+            ("narrow-detail", narrow_detail),
+            ("wide-plan", wide_plan),
+        ] {
             let path = format!("{}/tests/snapshots/{name}.txt", env!("CARGO_MANIFEST_DIR"));
             if std::env::var_os("UPDATE_AGENT_BOARD_SNAPSHOTS").is_some() {
                 std::fs::write(&path, &actual).unwrap();
@@ -1044,10 +1066,6 @@ mod tests {
             let expected = std::fs::read_to_string(path).unwrap();
             assert_eq!(actual, expected, "{name} snapshot changed");
         }
-        ui.detail_open = true;
-        let detail = render(&ui, &model, false, 90, 30, now).snapshot();
-        assert!(detail.contains("理由"));
-        assert!(!detail.contains("WAITING ON OTHERS"));
     }
 
     #[test]
@@ -1148,12 +1166,5 @@ mod tests {
         assert_eq!(fit("見出し", 6), "見出し");
         assert_eq!(fit("見出しです", 6), "見出…");
         assert!(columns(&fit("abcdefghij", 5)) <= 5);
-    }
-
-    #[test]
-    fn wrap_never_exceeds_width() {
-        let pieces = wrap("あいうえおかきくけこ abcdefghij", 8);
-        assert!(pieces.iter().all(|p| columns(p) <= 8));
-        assert_eq!(pieces.concat(), "あいうえおかきくけこ abcdefghij");
     }
 }
