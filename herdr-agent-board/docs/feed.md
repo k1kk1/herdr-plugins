@@ -84,7 +84,7 @@ herdr-agent-board feed --pretty   # 整形して出す
 | `session` | object \| null | `id`・`path`・`truncated`（末尾 32 MB だけを読んだ）・`started`・`last_event` |
 | `activity` | number[30] | 直近 30 分の 1 分ごとのツール実行・返信の数。古い順で最後が今の分 |
 | `usage` | object \| null | `input`・`output`・`cache_read`・`cache_write`・`total` |
-| `plan` | object[] | 計画の項目。`text`・`status`（`pending` `in_progress` `completed` など）・`done` |
+| `plan` | object[] | 計画の項目（読む記録は README の計画の表）。`text`・`status`（`pending` `in_progress` `completed` など）・`done` |
 | `turns` | object | `count`（全ターン数）・`skipped`（省いた古いターン数）・`items`（最新 12 件） |
 | `turns.items[]` | object | `index`（1 始まり）・`start`・`clock`（`14:05`、今日でなければ `12/04 14:05`）・`prompt`・`reply`（どちらも 1 行目、200 字まで）・`done` |
 | `timeline` | object[] | 最新 80 件。`at`・`clock`・`kind`（`turn` `tool` `plan` `compact` `reply` `done`）・`text` |

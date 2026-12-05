@@ -98,5 +98,5 @@ exec("herdr-agent-board", ["feed"]) ─┘
 ## 制限
 
 - `agents()` に出る Agent（Herdr App のスペースにいるもの）だけを載せます。別マシンの Agent は feed が読まないので、状態だけの行になります
-- Codex 0.170 以降はツール呼び出しを code mode の `exec` に包むため、`update_plan` の計画が transcript から読めず「計画 —」になることがあります
+- Codex 0.170 は手元の設定では `update_plan` を持たず、計画が記録されないため「計画 —」になります。読み取る記録の形は `../herdr-agent-board/README.md` の計画の表を参照
 - Herdr App はシンボリックリンク先の保存を検知しないことがあります。リンクで置いたときは、編集後にボードを開き直してください

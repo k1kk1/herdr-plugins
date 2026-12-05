@@ -5,7 +5,7 @@
 //! line is read defensively — an unknown or malformed line is skipped, never
 //! an error.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -121,6 +121,9 @@ pub struct Session {
     tail: Tail,
     /// Claude repeats a message's usage on every content block of it.
     seen_messages: HashSet<String>,
+    /// TaskCreate calls whose result (with the real task id) is still to come.
+    #[serde(default)]
+    task_creates: HashMap<String, String>,
 }
 
 impl Session {
@@ -141,6 +144,7 @@ impl Session {
             activity_reply: None,
             tail: Tail::new(path),
             seen_messages: HashSet::new(),
+            task_creates: HashMap::new(),
         }
     }
 
@@ -298,6 +302,7 @@ impl Session {
                 }
                 let content = &v["message"]["content"];
                 if is_tool_result(content) {
+                    self.claude_task_result(content, &v["toolUseResult"]);
                     return;
                 }
                 let text = claude_text(content);
@@ -333,7 +338,8 @@ impl Session {
                             let name = block.get("name").and_then(Value::as_str).unwrap_or("?");
                             let input = block.get("input").cloned().unwrap_or(Value::Null);
                             self.tool(at, name, &input);
-                            if self.claude_plan(name, &input) {
+                            let call = block.get("id").and_then(Value::as_str);
+                            if self.claude_plan(name, &input, call) {
                                 let summary = plan_summary(&self.plan);
                                 self.event(at, EventKind::Plan, summary);
                             }
@@ -358,7 +364,31 @@ impl Session {
     }
 
     /// Apply a planning tool call. Returns whether the plan changed.
-    fn claude_plan(&mut self, name: &str, input: &Value) -> bool {
+    fn claude_plan(&mut self, name: &str, input: &Value, call: Option<&str>) -> bool {
+        // Claude Code's turn plan, an MCP tool (`mcp__ccd_turn__update_plan`):
+        // `{items: [{content, status}], scope}` shows a whole plan, and
+        // `{advance: true}` completes the current step and starts the next.
+        if name == "update_plan" || name.ends_with("__update_plan") {
+            if let Some(items) = input.get("items").or_else(|| input.get("plan")).and_then(Value::as_array) {
+                self.plan = items
+                    .iter()
+                    .map(|t| PlanItem {
+                        id: None,
+                        text: ["content", "step", "subject"]
+                            .iter()
+                            .find_map(|k| t.get(*k).and_then(Value::as_str))
+                            .unwrap_or("")
+                            .to_string(),
+                        status: t.get("status").and_then(Value::as_str).unwrap_or("pending").to_string(),
+                    })
+                    .collect();
+                return true;
+            }
+            if input.get("advance").and_then(Value::as_bool) == Some(true) {
+                return advance(&mut self.plan);
+            }
+            return false;
+        }
         match name {
             "TodoWrite" => {
                 let Some(todos) = input.get("todos").and_then(Value::as_array) else {
@@ -390,8 +420,13 @@ impl Session {
                     .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_string();
-                // Task ids are handed out in creation order starting at 1.
-                let id = (self.plan.len() + 1).to_string();
+                // Task ids are handed out in creation order starting at 1; the
+                // result names the real one, which replaces this guess.
+                let next = self.plan.iter().filter_map(|i| i.id.as_deref()?.parse::<u64>().ok()).max().unwrap_or(0) + 1;
+                let id = next.to_string();
+                if let Some(call) = call {
+                    self.task_creates.insert(call.to_string(), id.clone());
+                }
                 self.plan.push(PlanItem {
                     id: Some(id),
                     text,
@@ -419,6 +454,21 @@ impl Session {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// A TaskCreate result carries the id Claude gave the task
+    /// (`toolUseResult.task.id`); later TaskUpdate calls use that one.
+    fn claude_task_result(&mut self, content: &Value, result: &Value) {
+        let Some(real) = result.get("task").and_then(|t| t.get("id")).map(value_string) else { return };
+        for block in content.as_array().into_iter().flatten() {
+            let Some(call) = block.get("tool_use_id").and_then(Value::as_str) else { continue };
+            let Some(guess) = self.task_creates.remove(call) else { continue };
+            if guess != real {
+                if let Some(item) = self.plan.iter_mut().find(|i| i.id.as_deref() == Some(&guess)) {
+                    item.id = Some(real.clone());
+                }
+            }
         }
     }
 
@@ -559,6 +609,21 @@ pub fn progress(plan: &[PlanItem]) -> Option<u32> {
     }
     let done = plan.iter().filter(|i| i.done()).count();
     Some((done * 100 / plan.len()) as u32)
+}
+
+/// Complete the step in progress (or the first open one) and start the next
+/// open one. Returns whether anything changed.
+fn advance(plan: &mut [PlanItem]) -> bool {
+    let current = plan
+        .iter()
+        .position(|i| i.status == "in_progress")
+        .or_else(|| plan.iter().position(|i| !i.done()));
+    let Some(current) = current else { return false };
+    plan[current].status = "completed".into();
+    if let Some(next) = plan.iter_mut().skip(current + 1).find(|i| !i.done()) {
+        next.status = "in_progress".into();
+    }
+    true
 }
 
 fn plan_summary(plan: &[PlanItem]) -> String {
@@ -747,6 +812,74 @@ mod tests {
         ]);
         assert_eq!(s.plan.len(), 2);
         assert_eq!(s.progress(), Some(50));
+    }
+
+    fn fixture(kind: Kind, text: &str) -> Session {
+        let mut s = Session::open(kind, "f", "/nonexistent");
+        for line in text.lines() {
+            s.feed(line);
+        }
+        s
+    }
+
+    fn plan_of(s: &Session) -> Vec<(&str, &str)> {
+        s.plan.iter().map(|i| (i.text.as_str(), i.status.as_str())).collect()
+    }
+
+    /// Claude Code 2.1.311 with its task tools: TaskCreate, the result that
+    /// names the task id, then TaskUpdate by that id.
+    #[test]
+    fn claude_task_tools_as_recorded() {
+        let s = fixture(Kind::Claude, include_str!("../tests/fixtures/plans/claude-task-tools.jsonl"));
+        assert_eq!(plan_of(&s), [("準備", "completed"), ("確認", "completed"), ("片付け", "pending")]);
+        assert_eq!(s.progress(), Some(66));
+        assert!(s.task_creates.is_empty());
+    }
+
+    /// Claude Code's turn plan (`mcp__ccd_turn__update_plan`): a whole list,
+    /// then `advance`.
+    #[test]
+    fn claude_turn_plan_as_recorded() {
+        let s = fixture(Kind::Claude, include_str!("../tests/fixtures/plans/claude-update-plan.jsonl"));
+        assert_eq!(
+            plan_of(&s),
+            [("Review install.sh", "completed"), ("Run install.sh", "in_progress"), ("Verify result", "pending")]
+        );
+        assert_eq!(s.progress(), Some(33));
+        assert_eq!(s.timeline.iter().filter(|e| e.kind == EventKind::Plan).count(), 2);
+    }
+
+    #[test]
+    fn advancing_past_the_last_step_completes_the_plan() {
+        let mut plan = vec![
+            PlanItem { id: None, text: "a".into(), status: "completed".into() },
+            PlanItem { id: None, text: "b".into(), status: "in_progress".into() },
+        ];
+        assert!(advance(&mut plan));
+        assert_eq!(progress(&plan), Some(100));
+        assert!(!advance(&mut plan));
+    }
+
+    /// A TaskCreate result whose id differs from the guess (an earlier task
+    /// was deleted) re-keys the item, so the next TaskUpdate finds it.
+    #[test]
+    fn task_ids_follow_the_result() {
+        let s = claude(&[
+            r#"{"type":"assistant","message":{"id":"a","content":[{"type":"tool_use","id":"u1","name":"TaskCreate","input":{"subject":"A"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"u1","content":"ok"}]},"toolUseResult":{"task":{"id":"7","subject":"A"}}}"#,
+            r#"{"type":"assistant","message":{"id":"b","content":[{"type":"tool_use","id":"u2","name":"TaskUpdate","input":{"taskId":"7","status":"completed"}}]}}"#,
+        ]);
+        assert_eq!(s.plan[0].id.as_deref(), Some("7"));
+        assert_eq!(s.progress(), Some(100));
+    }
+
+    /// Codex's update_plan as its binary still defines it
+    /// (`UpdatePlanArgs {explanation, plan: [{step, status}]}`).
+    #[test]
+    fn codex_update_plan_shape() {
+        let s = fixture(Kind::Codex, include_str!("../tests/fixtures/plans/codex-update-plan.jsonl"));
+        assert_eq!(plan_of(&s), [("準備", "completed"), ("確認", "completed"), ("片付け", "in_progress")]);
+        assert_eq!(s.progress(), Some(66));
     }
 
     #[test]

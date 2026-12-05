@@ -1,0 +1,12 @@
+{"type":"user","timestamp":"2026-12-05T08:21:55.000Z","cwd":"/Users/me","message":{"role":"user","content":"3項目の計画を作って"}}
+{"type":"assistant","timestamp":"2026-12-05T08:21:59.620Z","message":{"id":"msg_1","content":[{"type":"tool_use","id":"toolu_1","name":"TaskCreate","input":{"subject":"準備","description":"準備を行う"}}]}}
+{"type":"user","timestamp":"2026-12-05T08:21:59.700Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Task #1 created successfully: 準備"}]},"toolUseResult":{"task":{"id":"1","subject":"準備"}}}
+{"type":"assistant","timestamp":"2026-12-05T08:22:00.120Z","message":{"id":"msg_2","content":[{"type":"tool_use","id":"toolu_2","name":"TaskCreate","input":{"subject":"確認","description":"確認を行う"}}]}}
+{"type":"user","timestamp":"2026-12-05T08:22:00.200Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_2","content":"Task #2 created successfully: 確認"}]},"toolUseResult":{"task":{"id":"2","subject":"確認"}}}
+{"type":"assistant","timestamp":"2026-12-05T08:22:00.496Z","message":{"id":"msg_3","content":[{"type":"tool_use","id":"toolu_3","name":"TaskCreate","input":{"subject":"片付け","description":"片付けを行う"}}]}}
+{"type":"user","timestamp":"2026-12-05T08:22:00.600Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_3","content":"Task #3 created successfully: 片付け"}]},"toolUseResult":{"task":{"id":"3","subject":"片付け"}}}
+{"type":"assistant","timestamp":"2026-12-05T08:22:03.948Z","message":{"id":"msg_4","content":[{"type":"tool_use","id":"toolu_4","name":"TaskUpdate","input":{"taskId":"1","status":"in_progress"}}]}}
+{"type":"user","timestamp":"2026-12-05T08:22:04.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_4","content":"Updated task #1 status"}]},"toolUseResult":{"success":true,"taskId":"1","updatedFields":["status"],"statusChange":{"from":"pending","to":"in_progress"}}}
+{"type":"assistant","timestamp":"2026-12-05T08:22:05.684Z","message":{"id":"msg_5","content":[{"type":"tool_use","id":"toolu_5","name":"TaskUpdate","input":{"taskId":"1","status":"completed"}}]}}
+{"type":"assistant","timestamp":"2026-12-05T08:22:06.137Z","message":{"id":"msg_6","content":[{"type":"tool_use","id":"toolu_6","name":"TaskUpdate","input":{"taskId":"2","status":"in_progress"}}]}}
+{"type":"assistant","timestamp":"2026-12-05T08:22:07.949Z","message":{"id":"msg_7","content":[{"type":"tool_use","id":"toolu_7","name":"TaskUpdate","input":{"taskId":"2","status":"completed"}}]}}

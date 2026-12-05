@@ -59,7 +59,18 @@ NEEDS YOU · idle · COS/1 · w:p0 · 12m
 
 有効な NEEDS YOU の宣言は理由の枠を黄色にし、stale・失効した宣言は注記とともに暗く表示します。使用量の棒は in・out・cache read・cache write を色分けして積み上げます。合計は元データの集計値で、Claude では同じ文脈を再計上する cache read を含めません。詳細の幅が 70 桁以上なら使用量と活動を横に並べ、それより狭いときは縦に並べます。
 
-計画の進捗は完了した項目の数 ÷ 全体で、重みは付けません。ターンレールは各ターンのプロンプトと最終返信の冒頭を表示し、Timeline はターン開始・ツール実行・計画の変化・圧縮・返信・ターン完了を示します。最終返信は折り返して全文を表示し、詳細は `PgUp` / `PgDn` でスクロールできます。`show` はパイプやログ向けに、枠や色のないテキストを出します。
+計画の進捗は完了した項目の数 ÷ 全体で、重みは付けません。計画は次の記録から読みます。
+
+| Agent | 記録 |
+|---|---|
+| Claude Code | `TaskCreate {subject}` と `TaskUpdate {taskId, status}`（task の ID は TaskCreate の結果 `toolUseResult.task.id` に合わせる） |
+| Claude Code | `mcp__ccd_turn__update_plan`（`{items: [{content, status}], scope}` で全体を置き換え、`{advance: true}` で今の項目を完了にして次を進行中にする） |
+| Claude Code | `TodoWrite {todos: [{content, status}]}`（古い形） |
+| Codex | `update_plan {explanation, plan: [{step, status}]}`（function_call） |
+
+Codex 0.170 は手元の設定では計画ツールを持たず、計画は記録されません（その場合は `—`）。
+
+ターンレールは各ターンのプロンプトと最終返信の冒頭を表示し、Timeline はターン開始・ツール実行・計画の変化・圧縮・返信・ターン完了を示します。最終返信は折り返して全文を表示し、詳細は `PgUp` / `PgDn` でスクロールできます。`show` はパイプやログ向けに、枠や色のないテキストを出します。
 
 | キー | 動作 |
 |---|---|
