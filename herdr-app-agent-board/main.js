@@ -281,7 +281,9 @@ export default class AgentBoard extends View {
     if (d && d.state === "stale") return div().truncate().text_color(t.dim).italic().child(r.reason);
     if (r.reason === UNDECLARED) return div().truncate().text_color(groupColor(t, r.group)).child(UNDECLARED);
     if (r.progress != null) return h_flex().gap(8).items_center().child(this.gauge(t, r.progress, 160)).child(div().text_color(t.muted).child(`${r.progress}%`));
-    return div().truncate().text_color(t.dim).child(r.unreadable ?? "—");
+    // No reason and no plan: the start of the last reply.
+    const said = (r.last_reply ?? "").split("\n").map((l) => l.trim()).find(Boolean);
+    return div().truncate().text_color(t.dim).child(said ?? r.unreadable ?? "—");
   }
 
   gauge(t, pct, width) {
@@ -319,12 +321,13 @@ export default class AgentBoard extends View {
       (wide ? h_flex().gap(10).items_start() : v_flex().gap(10))
         .child(this.usageBox(t, r).flex_1().min_w(0))
         .child(this.activityBox(t, r).flex_1().min_w(0)),
-      this.planBox(t, r),
+      // Without a plan there is nothing to show progress against: no box.
+      r.plan.length ? this.planBox(t, r) : null,
       this.turnsBox(t, r),
       this.timelineBox(t, r),
       this.box(t, "最終返信", [div().whitespace_normal().text_size(12.5).child(r.last_reply ?? "—")]),
     ];
-    return v_flex().id("detail").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.detail).p(14).gap(10).children(sections);
+    return v_flex().id("detail").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.detail).p(14).gap(10).children(sections.filter(Boolean));
   }
 
   reasonBox(t, r) {
@@ -368,7 +371,6 @@ export default class AgentBoard extends View {
   }
 
   planBox(t, r) {
-    if (!r.plan.length) return this.box(t, "計画", [div().text_color(t.dim).child("—")]);
     const done = r.plan.filter((p) => p.done).length;
     return this.box(t, "計画", [
       h_flex().gap(8).items_center().child(this.gauge(t, r.progress ?? 0, 220)).child(div().text_color(t.muted).child(`${r.progress ?? 0}%  ${done}/${r.plan.length}`)),

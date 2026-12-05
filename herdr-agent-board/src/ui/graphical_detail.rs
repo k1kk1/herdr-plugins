@@ -453,7 +453,10 @@ fn document(width: usize, view: &detail::View<'_>) -> Frame {
         parts.push(usage(width, view));
         parts.push(activity(width, view));
     }
-    parts.push(plan(width, view));
+    // Without a plan there is nothing to show progress against: no box.
+    if view.session.is_some_and(|s| !s.plan.is_empty()) {
+        parts.push(plan(width, view));
+    }
     parts.push(turns(width, view));
     parts.push(timeline(width, view));
     parts.push(reply(width, view));

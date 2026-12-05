@@ -700,7 +700,13 @@ fn card(
                         Style::fg(Color::DarkGrey).on(bg),
                     );
                 } else {
-                    frame.text(start, y, "—", available, Style::fg(Color::DarkGrey).on(bg));
+                    // No reason and no plan: the start of the last reply.
+                    let said = session
+                        .and_then(|s| s.last_reply.as_deref())
+                        .map(crate::transcript::first_line)
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| "—".into());
+                    frame.text(start, y, &fit(&said, available), available, Style::fg(Color::DarkGrey).on(bg));
                 }
             }
         }
@@ -992,6 +998,12 @@ mod tests {
                     "payload":{"type":"user_message", "message":"次の AIDD を進めて"}})
                     .to_string(),
                 );
+            }
+            if i == 5 {
+                // No declaration and no plan: the card shows the last reply.
+                let at = time::format_rfc3339(now - 2 * 3600);
+                session.feed(&serde_json::json!({"type":"assistant", "timestamp":at,
+                    "message":{"content":[{"type":"text","text":"README の表を更新しました。\n詳細は差分を見てください。"}]}}).to_string());
             }
             if i != 0 {
                 for minute in [9, 7, 4, 1, 0] {
