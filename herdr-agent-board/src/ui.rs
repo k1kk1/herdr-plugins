@@ -722,8 +722,11 @@ fn card(
     let tail = format!(
         " {}  {}  {}",
         spark(session, now),
-        row.elapsed.as_deref().unwrap_or("—"),
-        row.tokens.map(detail::tokens).unwrap_or_else(|| "—".into())
+        right(row.elapsed.as_deref().unwrap_or("—"), 5),
+        right(
+            &row.tokens.map(detail::tokens).unwrap_or_else(|| "—".into()),
+            6
+        )
     );
     let tail_width = columns(&tail);
     let title_width = width.saturating_sub(x).saturating_sub(tail_width);
@@ -846,6 +849,15 @@ fn fit(text: &str, width: usize) -> String {
     }
     out.push('…');
     out
+}
+
+fn right(text: &str, width: usize) -> String {
+    let value = fit(text, width);
+    format!(
+        "{}{}",
+        " ".repeat(width.saturating_sub(columns(&value))),
+        value
+    )
 }
 
 /// Break a line into pieces of at most `width` columns.
@@ -1091,6 +1103,25 @@ mod tests {
             stalled(row, model.sessions.get(row.session.as_ref().unwrap()), now),
             None
         );
+    }
+
+    #[test]
+    fn list_columns_are_aligned_even_for_long_values() {
+        let (mut model, ui, now) = fixture();
+        model.rows[0].elapsed = Some("120d12h".into());
+        model.rows[0].tokens = Some(u64::MAX);
+        for width in [90, 150] {
+            let output = render(&ui, &model, true, width, 42, now).snapshot();
+            let starts: Vec<_> = output
+                .lines()
+                .filter(|line| {
+                    line.starts_with("│ ") && (line.contains(" CL ") || line.contains(" CX "))
+                })
+                .map(|line| columns(&line[..line.find(|c| "▁▂▃▄▅▆▇█".contains(c)).unwrap()]))
+                .collect();
+            assert_eq!(starts.len(), 7);
+            assert!(starts.iter().all(|&col| col == starts[0]));
+        }
     }
 
     #[test]

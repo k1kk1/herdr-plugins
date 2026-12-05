@@ -1,23 +1,23 @@
 ◆ Agent Board  7 panes  ████████████████████   NEEDS YOU 1    STOPPED 1    WORKING 2
 NEEDS YOU 1 ───────────────────────────────────────────────────────│ ADE Orca スマホ接続エラー
-│ ● CL ADE Orca スマホ接続エラー             ▁▁▁▁▁▁▁▁▁▁  12m  39.3k│ Claude · idle · COS/1 · w:p0
+│ ● CL ADE Orca スマホ接続エラー          ▁▁▁▁▁▁▁▁▁▁    12m   39.3k│ Claude · idle · COS/1 · w:p0
 │    approval · you · 実機での読み取り可否を判断 · 5m              │ session s0
 WAITING ON OTHERS 1 ───────────────────────────────────────────────│
-│ ◔ CX AIDD-024 配布読込                    █▁█▁▁█▁▁██  40m  820.0k│ 理由
+│ ◔ CX AIDD-024 配布読込                  █▁█▁▁█▁▁██    40m  820.0k│ 理由
 │    review · Worker | aidd-030 · 判定器の結果待ち · 5m            │ approval · you · 実機での読み取り可否を判断 · 5m
 STOPPED 1 ─────────────────────────────────────────────────────────│
-│ ■ CL f1-metrics データ取込                █▁█▁▁█▁▁██  1h05m  1.1M│ 使用量
+│ ■ CL f1-metrics データ取込              █▁█▁▁█▁▁██  1h05m    1.1M│ 使用量
 │    limit · you · 5時間枠の上限 · 5m                              │ 合計 0  in 0  out 0  cache read 0  cache write 0
 WORKING 2 ─────────────────────────────────────────────────────────│
-│ ◐ CX 再開して次のAIDDを進める                █▁█▁▁█▁▁██  3m  1.2M│ 計画
+│ ◐ CX 再開して次のAIDDを進める           █▁█▁▁█▁▁██     3m    1.2M│ 計画
 │    ██████░░░░░░░░░░ 40%                                          │ —
-│ ◐ CL herdr-plugins Agent Board 照合        ▁▁▁▁▁▁▁▁▁▁  8m  210.0k│
+│ ◐ CL herdr-plugins Agent Board 照合     ▁▁▁▁▁▁▁▁▁▁     8m  210.0k│
 │    stale: question · 方針の確認                          停滞 12m│ ターン 0
 DONE 1 ────────────────────────────────────────────────────────────│
-│ ✓ CL README 更新                            █▁█▁▁█▁▁██  2h  88.0k│ Timeline
+│ ✓ CL README 更新                        █▁█▁▁█▁▁██     2h   88.0k│ Timeline
 │    —                                                             │
 IDLE 1 ────────────────────────────────────────────────────────────│ 最終返信
-│ ○ CL dotfiles 整理                        █▁█▁▁█▁▁██  1d3h  12.0k│ —
+│ ○ CL dotfiles 整理                      █▁█▁▁█▁▁██   1d3h   12.0k│ —
 │    —                                                             │
                                                                    │
                                                                    │
