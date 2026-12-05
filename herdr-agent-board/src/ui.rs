@@ -622,7 +622,7 @@ fn spark_minutes(session: Option<&Session>, now: i64, minutes: usize) -> String 
         })
         .collect()
 }
-fn stalled(row: &Row, session: Option<&Session>, now: i64) -> Option<i64> {
+pub(crate) fn stalled(row: &Row, session: Option<&Session>, now: i64) -> Option<i64> {
     if row.group != Group::Working {
         return None;
     }

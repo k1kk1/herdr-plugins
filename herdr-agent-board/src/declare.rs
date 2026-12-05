@@ -119,6 +119,7 @@ pub fn append(decl: &Declaration) -> anyhow::Result<PathBuf> {
 }
 
 /// Every declaration so far, read incrementally.
+#[derive(Serialize, Deserialize)]
 pub struct Board {
     tail: Option<Tail>,
     pub declarations: Vec<Declaration>,
@@ -132,6 +133,12 @@ impl Board {
             declarations: Vec::new(),
             rejected: 0,
         }
+    }
+
+    /// Whether this was read from the file `board.jsonl` is now at, so a
+    /// cached copy for another path is not reused.
+    pub fn reads(&self, path: Option<&std::path::Path>) -> bool {
+        self.tail.as_ref().map(Tail::path) == path
     }
 
     pub fn refresh(&mut self) {

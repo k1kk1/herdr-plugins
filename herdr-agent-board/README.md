@@ -114,7 +114,7 @@ NEEDS YOU · idle · COS/1 · w:p0 · 12m
 
 ### 書き込み口
 
-**MCP ツール `board_declare`** — Agent が自分で呼びます。MCP サーバーは Agent の子プロセスとしてペインの環境を受け継ぐので、`session` を省略すると呼び出し元のペインから自分のセッションを求めます。
+**MCP ツール `board_declare`** — Agent が自分で呼びます。MCP サーバーは Agent の子プロセスとしてペインの環境を受け継ぐので、`session` を省略すると呼び出し元のペインから自分のセッションを求めます。Herdr TUI では `HERDR_PANE_ID`、herdr-core（Herdr App）のターミナルでは `HC_TERMINAL_ID` を手がかりにし、両方あれば Herdr TUI を先に試します。
 
 ```bash
 # Claude Code
@@ -157,6 +157,16 @@ herdr-agent-board list --stats   # 読み取ったバイト数を出す
 
 同じ cwd に複数のセッションがあっても、セッション ID ごとに別の行になります。
 
+## Herdr App（herdr-core）
+
+Herdr App 向けには、同じボードを Mod（`../herdr-app-agent-board/`）として出します。Mod は `feed` を呼んで JSON を受け取ります。`feed` は `hc ls --json` と `hc get <t> --json` で herdr-core の Agent を集め、上と同じ規則でトランスクリプトと宣言を対応づけて分類します。herdr-core の状態 `blocked` は Herdr TUI の blocked と同じに扱います。
+
+`feed` は呼ばれるたびに新しいプロセスなので、読んだ位置と集計結果を次の場所に保存し、次の回はその続きから読みます。消しても次の回に読み直すだけです。
+
+```
+~/.local/state/herdr/plugins/agent-board/feed-cache/
+```
+
 ## インストール
 
 ```bash
@@ -185,6 +195,7 @@ height = "88%"
 | `list [--stats]` | ボードをテキストで出す |
 | `show <pane-id>` | 1ペインの詳細をテキストで出す |
 | `log [YYYY-MM-DD]` | ボード上のセッションのその日の出来事を出す |
+| `feed [--pretty]` | herdr-core の Agent のボードを JSON で出す（Herdr App の Mod 用。[docs/feed.md](docs/feed.md)） |
 | `declare ...` | 宣言を追記する |
 | `mcp` | `board_declare` を MCP（stdio）で提供する |
 | `poke` | 開いているボードに再読込を知らせる |

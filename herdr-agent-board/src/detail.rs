@@ -6,9 +6,9 @@ use crate::time;
 use crate::transcript::Session;
 
 /// Turns listed in the rail; older ones are summarised as a count.
-const RAIL_TURNS: usize = 12;
+pub const RAIL_TURNS: usize = 12;
 /// Timeline events listed; the rest are behind them, not lost.
-const TIMELINE_EVENTS: usize = 80;
+pub const TIMELINE_EVENTS: usize = 80;
 
 /// Shared, read-only data for the plain-text and terminal presentations.
 pub struct View<'a> {

@@ -10,6 +10,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use serde::{Deserialize, Serialize};
+
 /// Bytes read from disk by this process, for `list --stats` and the
 /// acceptance check that the board stays incremental.
 static BYTES_READ: AtomicU64 = AtomicU64::new(0);
@@ -26,7 +28,9 @@ pub fn count(bytes: usize) {
 /// shown; the session is marked as truncated instead of stalling the board.
 pub const FIRST_READ_CAP: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug)]
+/// Serializable so `feed`, a fresh process each time, can resume where the
+/// previous run stopped.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Tail {
     path: PathBuf,
     offset: u64,
@@ -53,6 +57,11 @@ impl Tail {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Bytes consumed so far, including a held-back partial line.
+    pub fn offset(&self) -> u64 {
+        self.offset
     }
 
     /// Complete lines appended since the last call.

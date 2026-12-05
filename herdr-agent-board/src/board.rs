@@ -13,7 +13,7 @@ use herdr_plugin_kit::herdr::Herdr;
 use herdr_plugin_kit::Result;
 
 use crate::declare::{Board as Declarations, DeclKind, Declaration};
-use crate::locate::{Locator, PaneHint};
+use crate::locate::{Found, Locator, PaneHint};
 use crate::time;
 use crate::transcript::{Kind, Session};
 
@@ -51,6 +51,20 @@ impl Group {
             Group::Done => "DONE",
             Group::Idle => "IDLE",
             Group::Other => "OTHER PANES",
+        }
+    }
+
+    /// A stable name for machine output.
+    pub fn key(self) -> &'static str {
+        match self {
+            Group::NeedsYou => "needs_you",
+            Group::WaitingOnOthers => "waiting_on_others",
+            Group::Stopped => "stopped",
+            Group::Working => "working",
+            Group::Blocked => "blocked",
+            Group::Done => "done",
+            Group::Idle => "idle",
+            Group::Other => "other",
         }
     }
 
@@ -152,7 +166,7 @@ impl Row {
 /// Everything the board holds between refreshes. No state is persisted: a
 /// restart rebuilds this from Herdr, the transcripts and `board.jsonl`.
 pub struct Model {
-    locator: Locator,
+    pub locator: Locator,
     pub sessions: HashMap<PathBuf, Session>,
     pub declarations: Declarations,
     pub rows: Vec<Row>,
@@ -178,9 +192,15 @@ impl Model {
     }
 
     pub fn refresh_from(&mut self, snapshot: &Value) {
+        self.refresh_panes(parse_panes(snapshot), &mut |_| None);
+    }
+
+    /// Rebuild the rows from panes however they were gathered. `cached`
+    /// may hand back a session read by an earlier process, to continue from
+    /// where it stopped instead of reading the transcript again.
+    pub fn refresh_panes(&mut self, panes: Vec<PaneFacts>, cached: &mut dyn FnMut(&Found) -> Option<Session>) {
         self.declarations.refresh();
         let now = time::now();
-        let panes = parse_panes(snapshot);
 
         let hints: Vec<PaneHint> = panes
             .iter()
@@ -222,7 +242,11 @@ impl Model {
                 let session = self
                     .sessions
                     .entry(f.path.clone())
-                    .or_insert_with(|| Session::open(f.kind, f.id.clone(), f.path.clone()));
+                    .or_insert_with(|| {
+                        cached(f)
+                            .filter(|s| s.kind == f.kind && s.id == f.id && s.path() == f.path)
+                            .unwrap_or_else(|| Session::open(f.kind, f.id.clone(), f.path.clone()))
+                    });
                 match session.refresh() {
                     Ok(()) => {
                         row.title = session_title(session, &codex_titles)
@@ -274,7 +298,12 @@ impl Model {
 
 /// The locate hint for one pane, for resolving "this session" from inside it.
 pub fn hint_for(snapshot: &Value, pane_id: &str) -> Option<PaneHint> {
-    let pane = parse_panes(snapshot).into_iter().find(|p| p.pane_id == pane_id)?;
+    hint_in(parse_panes(snapshot), pane_id)
+}
+
+/// The locate hint for one pane among already parsed ones.
+pub fn hint_in(panes: Vec<PaneFacts>, pane_id: &str) -> Option<PaneHint> {
+    let pane = panes.into_iter().find(|p| p.pane_id == pane_id)?;
     Some(PaneHint {
         pane_id: pane.pane_id,
         kind: pane.kind?,
@@ -300,9 +329,10 @@ fn fallback_heading(cwd: Option<&str>, started: Option<i64>) -> String {
     }
 }
 
+/// One pane as the board needs it, from Herdr's snapshot or herdr-core.
 #[derive(Debug, Clone)]
-struct PaneFacts {
-    pane_id: String,
+pub struct PaneFacts {
+    pub pane_id: String,
     place: String,
     agent: Option<String>,
     kind: Option<Kind>,
@@ -386,6 +416,83 @@ fn parse_panes(snapshot: &Value) -> Vec<PaneFacts> {
             })
         })
         .collect()
+}
+
+/// herdr-core's terminals as panes: `hc ls --json` for which exist, and
+/// `hc get <t> --json` of each for its status, title and folders, keyed by
+/// address. Only agents are kept: a terminal whose program reports a status,
+/// or one running Claude Code or Codex. Terminals without details are left out.
+pub fn parse_terminals(ls: &Value, details: &HashMap<String, Value>, now_ms: i64) -> Vec<PaneFacts> {
+    let text = |v: &Value| v.as_str().filter(|s| !s.trim().is_empty()).map(str::to_string);
+    ls["terminals"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| {
+            let address = t["address"].as_str()?.to_string();
+            if t["state"].as_str().is_some_and(|s| s != "live") {
+                return None;
+            }
+            let d = details.get(&address)?;
+            let status = d["status"].as_object();
+            let app = status.and_then(|s| s.get("app")).and_then(Value::as_str);
+            let program = text(&t["agent"]).or_else(|| text(&d["foreground"]["name"]));
+            let kind = match (app, program.as_deref()) {
+                (Some("claude-code" | "claude"), _) | (None, Some("claude")) => Some(Kind::Claude),
+                (Some("codex"), _) | (None, Some("codex")) => Some(Kind::Codex),
+                _ => None,
+            };
+            if status.is_none() && kind.is_none() {
+                return None;
+            }
+            let agent = match kind {
+                Some(Kind::Claude) => Some("claude".to_string()),
+                Some(Kind::Codex) => Some("codex".to_string()),
+                None => app.map(str::to_string).or(program),
+            };
+            let mut cwds = Vec::new();
+            for c in [text(&d["foreground"]["cwd"]), text(&d["cwd"]), text(&t["cwd"])].into_iter().flatten() {
+                if !cwds.contains(&c) {
+                    cwds.push(c);
+                }
+            }
+            let labels = &d["labels"];
+            let place = match (text(&labels["herdr.space"]), text(&labels["herdr.tab"])) {
+                (Some(space), Some(tab)) => format!("{space}/{tab}"),
+                _ => text(&d["name"]).unwrap_or_default(),
+            };
+            let herdr_elapsed = d["status_ms"].as_i64().map(|ms| time::ago((now_ms - ms) / 1000));
+            Some(PaneFacts {
+                state: status
+                    .and_then(|s| s.get("state"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_string(),
+                title: text(&d["title"]).map(|t| terminal_title(kind, &t)).filter(|t| !t.is_empty()),
+                label: text(&d["name"]),
+                pane_id: address,
+                place,
+                agent,
+                kind,
+                cwds,
+                session_ref: None,
+                herdr_elapsed,
+            })
+        })
+        .collect()
+}
+
+/// The session title inside a terminal title: Codex appends ` | <folder>`,
+/// and agents may lead with a spinner glyph.
+fn terminal_title(kind: Option<Kind>, title: &str) -> String {
+    let mut t = title.trim();
+    if kind == Some(Kind::Codex) {
+        if let Some((head, _)) = t.rsplit_once(" | ") {
+            t = head;
+        }
+    }
+    let spinner = |c: char| matches!(c as u32, 0x2700..=0x27BF | 0x2800..=0x28FF) || matches!(c, '·' | '•' | '*');
+    t.trim_start_matches(|c: char| spinner(c) || c.is_whitespace()).trim().to_string()
 }
 
 #[cfg(test)]

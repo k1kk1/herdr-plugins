@@ -1,8 +1,9 @@
 //! `board_declare` as an MCP tool, over stdio.
 //!
 //! Claude Code and Codex both start MCP servers as child processes of the
-//! agent, so this process inherits the agent's pane (`HERDR_PANE_ID`) and can
-//! find the agent's own session without the model having to know its id.
+//! agent, so this process inherits the agent's pane (`HERDR_PANE_ID`, or
+//! herdr-core's `HC_TERMINAL_ID`) and can find the agent's own session
+//! without the model having to know its id.
 //! Only one tool, and it only appends to `board.jsonl`.
 
 use std::io::{BufRead, Write};
@@ -94,7 +95,7 @@ fn tool_schema() -> Value {
                 "kind": { "type": "string", "enum": DeclKind::ALL, "description": "止まった種類" },
                 "waiting_for": { "type": "string", "description": "誰を待つか。オーナーなら you、それ以外は人名かセッション名" },
                 "what": { "type": "string", "description": "待ちの内容（1行）" },
-                "session": { "type": "string", "description": "セッション ID。省略すると呼び出し元のペインから求める" },
+                "session": { "type": "string", "description": "セッション ID。省略すると呼び出し元のペイン（Herdr）かターミナル（herdr-core）から求める" },
                 "since": { "type": "string", "description": "待ち始めた時刻（RFC 3339）。省略すると現在時刻" }
             },
             "required": ["kind", "waiting_for", "what"]

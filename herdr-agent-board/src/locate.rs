@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::tail;
@@ -51,12 +52,18 @@ struct Candidate {
 }
 
 /// Cached facts about transcript files, keyed by path and invalidated by size.
-#[derive(Default)]
+///
+/// Serializable so `feed` can keep them between runs; `home` and the set of
+/// files looked at this run are not kept.
+#[derive(Default, Serialize, Deserialize)]
 pub struct Locator {
     claude_titles: HashMap<PathBuf, (u64, Option<String>)>,
     codex_meta: HashMap<PathBuf, (Option<String>, Option<String>)>,
     codex_index: (Option<SystemTime>, HashMap<String, String>),
+    #[serde(skip)]
     home: Option<PathBuf>,
+    #[serde(skip)]
+    seen: HashSet<PathBuf>,
 }
 
 impl Locator {
@@ -65,6 +72,25 @@ impl Locator {
             home: std::env::var_os("HOME").map(PathBuf::from),
             ..Self::default()
         }
+    }
+
+    /// A cached locator, pointed at this run's home.
+    pub fn restored(mut self) -> Self {
+        self.home = std::env::var_os("HOME").map(PathBuf::from);
+        self
+    }
+
+    /// Forget facts about files this run did not look at, so a kept cache
+    /// only holds what live panes can still need.
+    pub fn forget_unseen(&mut self) {
+        let seen = std::mem::take(&mut self.seen);
+        self.claude_titles.retain(|path, _| seen.contains(path));
+        self.codex_meta.retain(|path, _| seen.contains(path));
+    }
+
+    #[cfg(test)]
+    pub fn set_home(&mut self, home: &Path) {
+        self.home = Some(home.to_path_buf());
     }
 
     #[cfg(test)]
@@ -175,6 +201,7 @@ impl Locator {
             let mut files = jsonl_files(&dir);
             files.sort_by(|a, b| b.1.cmp(&a.1));
             for (path, modified, len) in files.into_iter().take(CLAUDE_CANDIDATES) {
+                self.seen.insert(path.clone());
                 let title = match self.claude_titles.get(&path) {
                     Some((cached_len, title)) if *cached_len == len => title.clone(),
                     _ => {
@@ -205,6 +232,7 @@ impl Locator {
         let titles = self.codex_titles().clone();
         let mut out = Vec::new();
         for (path, modified) in files {
+            self.seen.insert(path.clone());
             let (id, cwd) = match self.codex_meta.get(&path) {
                 Some(meta) => meta.clone(),
                 None => {

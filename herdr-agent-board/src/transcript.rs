@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::tail::Tail;
@@ -16,7 +17,8 @@ use crate::time;
 /// Events kept for the timeline. Older ones are dropped, not the session.
 const TIMELINE_CAP: usize = 600;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     Claude,
     Codex,
@@ -31,7 +33,7 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventKind {
     TurnStart,
     Tool,
@@ -54,14 +56,14 @@ impl EventKind {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Event {
     pub at: i64,
     pub kind: EventKind,
     pub text: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Turn {
     pub start: i64,
     pub prompt: String,
@@ -72,7 +74,7 @@ pub struct Turn {
     answered: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanItem {
     pub id: Option<String>,
     pub text: String,
@@ -85,7 +87,7 @@ impl PlanItem {
     }
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Usage {
     pub input: u64,
     pub output: u64,
@@ -95,10 +97,11 @@ pub struct Usage {
     pub total: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum ReplySource { Claude, CodexEvent, CodexResponse }
 
-#[derive(Debug)]
+/// Serializable as a whole, reading position included, for `feed`'s cache.
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Session {
     pub kind: Kind,
     pub id: String,
@@ -147,6 +150,11 @@ impl Session {
 
     pub fn truncated(&self) -> bool {
         self.tail.truncated
+    }
+
+    /// How far into the transcript this session has read.
+    pub fn offset(&self) -> u64 {
+        self.tail.offset()
     }
 
     /// Read whatever was appended since last time.

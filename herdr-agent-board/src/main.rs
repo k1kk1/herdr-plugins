@@ -6,8 +6,11 @@
 //! network, no model calls.
 
 mod board;
+mod cache;
 mod declare;
 mod detail;
+mod feed;
+mod hc;
 mod locate;
 mod mcp;
 mod poke;
@@ -42,13 +45,18 @@ Usage:
   herdr-agent-board show <pane-id>
       Print one pane's detail as text.
 
+  herdr-agent-board feed [--pretty]
+      Print the board of herdr-core's agents as JSON, for the Herdr App Mod.
+      Reading positions are kept in feed-cache/ in the state directory.
+
   herdr-agent-board log [YYYY-MM-DD]
       Print the day's events of the sessions on the board (default: today).
 
   herdr-agent-board declare --kind <kind> --waiting-for <who> --what <text>
                             [--session <id>] [--since <rfc3339>]
       Append a declaration to board.jsonl. Without --session, the session
-      running in this pane ($HERDR_PANE_ID) is used.
+      running in this pane ($HERDR_PANE_ID) or herdr-core terminal
+      ($HC_TERMINAL_ID) is used.
       kind: approval | question | input | review | limit | error
 
   herdr-agent-board mcp
@@ -76,6 +84,7 @@ fn run() -> Result<()> {
             let Some(pane) = args.get(1) else { bail!("show needs a pane id\n\n{USAGE}") };
             show(&Herdr::connect()?, pane)
         }
+        "feed" => feed::run(args.iter().any(|a| a == "--pretty")),
         "log" => log(&Herdr::connect()?, args.get(1).map(String::as_str)),
         "declare" => {
             let flag = |name: &str| {
@@ -123,10 +132,12 @@ pub fn build_declaration(
 ) -> Result<Declaration> {
     let kind: DeclKind = serde_json::from_value(serde_json::Value::String(kind.to_string()))
         .map_err(|_| herdr_plugin_kit::anyhow!("kind must be one of {}", DeclKind::ALL.join(", ")))?;
-    let pane = herdr_plugin_kit::context::self_pane_id();
+    let herdr_pane = herdr_plugin_kit::context::self_pane_id();
+    let terminal = std::env::var("HC_TERMINAL_ID").ok().filter(|t| !t.trim().is_empty());
+    let pane = herdr_pane.clone().or_else(|| terminal.clone());
     let session = match session.filter(|s| !s.trim().is_empty()) {
         Some(s) => s,
-        None => resolve_session(pane.as_deref())?,
+        None => resolve_session(herdr_pane.as_deref(), terminal.as_deref())?,
     };
     let decl = Declaration {
         session,
@@ -140,21 +151,51 @@ pub fn build_declaration(
     Ok(decl)
 }
 
-/// The session id of the agent running in `pane`.
-fn resolve_session(pane: Option<&str>) -> Result<String> {
-    let Some(pane) = pane else {
-        bail!("no --session given and not inside a Herdr pane (HERDR_PANE_ID is unset)");
-    };
+/// The session id of the agent running in this Herdr pane, else in this
+/// herdr-core terminal.
+fn resolve_session(pane: Option<&str>, terminal: Option<&str>) -> Result<String> {
+    let mut why = Vec::new();
+    if let Some(pane) = pane {
+        match resolve_in_herdr(pane) {
+            Ok(id) => return Ok(id),
+            Err(err) => why.push(format!("{err:#}")),
+        }
+    }
+    if let Some(terminal) = terminal {
+        match resolve_in_core(terminal) {
+            Ok(id) => return Ok(id),
+            Err(err) => why.push(format!("{err:#}")),
+        }
+    }
+    if why.is_empty() {
+        bail!("no --session given and not inside a Herdr pane or herdr-core terminal (HERDR_PANE_ID and HC_TERMINAL_ID are unset)");
+    }
+    bail!("{}", why.join("; "))
+}
+
+fn resolve_in_herdr(pane: &str) -> Result<String> {
     let herdr = Herdr::connect()?;
     let snapshot = herdr.call("session.snapshot", serde_json::json!({}))?;
     let snapshot = snapshot.get("snapshot").cloned().unwrap_or(snapshot);
     let Some(hint) = board::hint_for(&snapshot, pane) else {
         bail!("pane {pane} has no Claude Code or Codex agent; pass --session");
     };
+    locate_one(hint, pane)
+}
+
+fn resolve_in_core(terminal: &str) -> Result<String> {
+    let panes = hc::pane(terminal)?.into_iter().collect();
+    let Some(hint) = board::hint_in(panes, terminal) else {
+        bail!("terminal {terminal} has no Claude Code or Codex agent; pass --session");
+    };
+    locate_one(hint, terminal)
+}
+
+fn locate_one(hint: locate::PaneHint, pane: &str) -> Result<String> {
     let mut locator = locate::Locator::new();
     match locator.locate(&[hint]).remove(pane) {
         Some(found) => Ok(found.id),
-        None => bail!("could not find the transcript of pane {pane}; pass --session"),
+        None => bail!("could not find the transcript of {pane}; pass --session"),
     }
 }
 
@@ -227,11 +268,14 @@ mod tests {
     //! Herdr (plus moving focus and opening its own popup), never touches the
     //! network, and writes files only where it has to.
 
-    const SOURCES: [(&str, &str); 11] = [
+    const SOURCES: [(&str, &str); 14] = [
         ("main.rs", include_str!("main.rs")),
         ("board.rs", include_str!("board.rs")),
+        ("cache.rs", include_str!("cache.rs")),
         ("declare.rs", include_str!("declare.rs")),
         ("detail.rs", include_str!("detail.rs")),
+        ("feed.rs", include_str!("feed.rs")),
+        ("hc.rs", include_str!("hc.rs")),
         ("locate.rs", include_str!("locate.rs")),
         ("mcp.rs", include_str!("mcp.rs")),
         ("poke.rs", include_str!("poke.rs")),
@@ -276,13 +320,30 @@ mod tests {
     }
 
     #[test]
-    fn files_are_written_only_by_the_declaration_and_the_poke_pipe() {
+    fn herdr_core_is_only_listed_and_read() {
+        for (name, source) in SOURCES {
+            for (i, _) in code(source).match_indices("json(&[\"") {
+                let rest = &code(source)[i + 8..];
+                let sub = &rest[..rest.find('"').unwrap()];
+                assert!(matches!(sub, "ls" | "get"), "{name} runs hc {sub}");
+            }
+        }
+        // hc is run from one place only.
+        for (name, source) in SOURCES {
+            if code(source).contains("Command::new") {
+                assert_eq!(name, "hc.rs", "{name} starts a program");
+            }
+        }
+    }
+
+    #[test]
+    fn files_are_written_only_by_the_declaration_the_poke_pipe_and_the_feed_cache() {
         for (name, source) in SOURCES {
             let writes = ["File::create", "fs::write", ".append(true)", ".write(true)", "remove_file", "fs::rename", "mkfifo"];
             for write in writes {
                 if code(source).contains(write) {
                     assert!(
-                        matches!(name, "declare.rs" | "poke.rs"),
+                        matches!(name, "declare.rs" | "poke.rs" | "cache.rs"),
                         "{name} writes files ({write})"
                     );
                 }
