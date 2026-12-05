@@ -8,7 +8,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, spaces, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
 import { SHOWN, summaries, parseShortstat, shortFolder } from "./spaces.js";
-import { feedState, refreshFeed } from "./hub.js";
+import { feedState, refreshFeed, showBadge } from "./hub.js";
 import { drawerView } from "./drawer.js";
 
 // The dialog reads the feed every 2 s, the drawer every 5 s; both share one run (hub.js).
@@ -98,6 +98,7 @@ export default class AgentBoard extends View {
       if (!checking() && loadedAt) refreshFeed(cx);
     }
     const all = rows(live, this.feed, this.error, now);
+    showBadge(all.filter((r) => r.group === "needs_you").length);
     if (this.drawer) {
       setAgentOrder(all.map((r) => r.address));
       return drawerView(t, all, now, placement(), {

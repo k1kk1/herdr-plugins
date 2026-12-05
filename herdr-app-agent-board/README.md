@@ -123,6 +123,10 @@ herdr-app do layout.clone '{"name":"main","as":"my-main"}'
 
 **元に戻す**: `herdr-app do layout.switch --name main`（または `ctrl-shift-l` でレイアウトを巡回）。引き出しを消すだけなら my-main.json から `floating` を取り除きます。my-main ごと要らなければ、main に切り替えてから `layouts/my-main.json` を消します。
 
+## Dock のバッジ
+
+NEEDS YOU の件数を Dock のアイコンのバッジ（`setBadge`）に出し、0 件なら消します。件数が変わったときに 1 回だけ設定します（引き出しとボードが両方開いていても、設定は共有の 1 か所から）。バッジは開いている引き出しかボードが更新するので、どちらも開いていないあいだは最後の件数のまま残ります。引き出しをレイアウトに置いておけば常に更新されます。macOS 以外では Herdr App がバッジを無視します。
+
 ## feed の仕組み
 
 ```

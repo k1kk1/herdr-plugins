@@ -4,7 +4,7 @@
 // copies, so the cache lives here; a small shared value tells the other copies
 // to redraw when a new feed arrives.
 
-import { exec, home, appHome, setShared } from "herdr";
+import { exec, home, appHome, setShared, setBadge } from "herdr";
 
 const hub = {
   feed: null,
@@ -13,6 +13,7 @@ const hub = {
   again: false,
   loadedAt: 0,
   bin: null,
+  badge: undefined,
 };
 
 // Where `herdr-agent-board` may be: built beside this mod (the repo), or installed.
@@ -82,4 +83,12 @@ async function load() {
   }
   hub.bin = null;
   return { error: `herdr-agent-board が見つからない（${tried.join(" / ")}）` };
+}
+
+/** NEEDS YOU on the Dock icon, set once per change whichever copy notices it. */
+export function showBadge(needsYou) {
+  const text = needsYou > 0 ? String(needsYou) : null;
+  if (hub.badge === text) return;
+  hub.badge = text;
+  setBadge(text);
 }
