@@ -1,0 +1,30 @@
+id = "agent-board"
+name = "Agent Board"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+description = "全ペインの Agent の状態・見出し・進捗・最終返信を1つのボードで見て、そのペインへ飛ぶ"
+platforms = ["macos", "linux"]
+
+[[build]]
+command = ["cargo", "build", "--release"]
+
+[[panes]]
+id = "board"
+title = "Agent Board"
+description = "全ペインの Agent を状態ごとに並べる"
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-agent-board" ui']
+placement = "popup"
+width = "92%"
+height = "88%"
+
+[[actions]]
+id = "open"
+title = "Agent Board"
+description = "全ペインの Agent を状態ごとに見て、選んだペインへ移動"
+contexts = ["global", "pane"]
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-agent-board" launch']
+
+# 開いているボードに再読込を知らせるだけ。ボードが閉じていれば何もしない。
+[[events]]
+on = "pane.agent_status_changed"
+command = ["sh", "-c", 'exec "$HERDR_PLUGIN_ROOT/target/release/herdr-agent-board" poke']

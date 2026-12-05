@@ -14,6 +14,7 @@ Codex / Claude / dev server / log tail は、移動・交換・統合・集約�
 | [herdr-sessions](herdr-sessions/) | **セッションの外**を見る。一覧して開く・再開する | `prefix+shift+s` | 5 |
 | [herdr-open](herdr-open/) | **ターミナルの外**へ渡す。cwd を Finder / エディタで開く | `prefix+d` | 5 |
 | [herdr-agent-inbox](herdr-agent-inbox/) | 作業中の Pane をポップアップ内に分割表示。状態と質問を切替 | `prefix+u` | 2 |
+| [herdr-agent-board](herdr-agent-board/) | 全ペインの Agent を**状態ごとに見る**。理由・進捗・最終返信つき | — | 1 |
 | [herdr-plugin-kit](herdr-plugin-kit/) | 共有ライブラリ（socket client / 表示名 / split tree / TUI） | — | — |
 
 この分割は `herdr-pane-manager-spec.md` §2.3 / §27 の棲み分け方針に沿ったものです。
@@ -96,7 +97,7 @@ detach するので、押しても何も起きなかったことに気づけな�
 git clone <this repo> ~/src/herdr-plugins
 cd ~/src/herdr-plugins
 
-for p in herdr-pane-manager herdr-layout-tools herdr-navigator herdr-command-palette herdr-sessions herdr-open herdr-agent-inbox; do
+for p in herdr-pane-manager herdr-layout-tools herdr-navigator herdr-command-palette herdr-sessions herdr-open herdr-agent-inbox herdr-agent-board; do
   (cd "$p" && cargo build --release)
   herdr plugin link "$PWD/$p"
 done
