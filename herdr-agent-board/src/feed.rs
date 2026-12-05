@@ -329,6 +329,21 @@ mod tests {
     }
 
     #[test]
+    fn undeclared_blocked_is_needs_you_with_its_own_reason() {
+        let home = temp("undeclared");
+        write_home(&home);
+        let (ls, details) = hc_output();
+        let mut model = model_at(&home);
+        model.refresh_panes(parse_terminals(&ls, &details, 1_000_000), &mut |_| None);
+        let out = build(&model, time::parse("2026-11-21T01:05:00Z").unwrap());
+        let claude = by_address(&out, "t3");
+        assert_eq!(claude["state"], "blocked");
+        assert_eq!(claude["group"], "needs_you");
+        assert_eq!(claude["declaration"], Value::Null);
+        assert_eq!(claude["reason"], crate::board::UNDECLARED);
+    }
+
+    #[test]
     fn a_later_run_continues_from_the_cache() {
         let home = temp("cache");
         let (claude, _) = write_home(&home);

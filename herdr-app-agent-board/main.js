@@ -6,7 +6,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, exec, home, appHome, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window } from "herdr";
-import { ORDER, LABEL, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
+import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
 
 const POLL_MS = 2000;
 const SPLIT_WIDTH = 900;
@@ -279,6 +279,7 @@ export default class AgentBoard extends View {
     const d = r.declaration;
     if (d && d.state === "active") return div().truncate().text_color(groupColor(t, r.group)).child(r.reason);
     if (d && d.state === "stale") return div().truncate().text_color(t.dim).italic().child(r.reason);
+    if (r.reason === UNDECLARED) return div().truncate().text_color(groupColor(t, r.group)).child(UNDECLARED);
     if (r.progress != null) return h_flex().gap(8).items_center().child(this.gauge(t, r.progress, 160)).child(div().text_color(t.muted).child(`${r.progress}%`));
     return div().truncate().text_color(t.dim).child(r.unreadable ?? "—");
   }
@@ -328,6 +329,7 @@ export default class AgentBoard extends View {
 
   reasonBox(t, r) {
     const d = r.declaration;
+    if (!d && r.reason === UNDECLARED) return this.box(t, "理由", [div().text_color(groupColor(t, r.group)).child(`${UNDECLARED}  herdr-core では blocked`)]);
     if (!d) return this.box(t, "理由", [div().text_color(t.dim).child("—")]);
     if (d.state === "active") {
       const hot = r.group === "needs_you";

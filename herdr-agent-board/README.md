@@ -72,7 +72,7 @@ NEEDS YOU · idle · COS/1 · w:p0 · 12m
 
 ### 分類
 
-宣言があるセッションは次の表を上から順に当てはめます。無いセッションは Herdr の状態のグループに入ります。
+次の表を上から順に当てはめます。
 
 | Herdr の状態 | 宣言の kind | waiting_for | グループ |
 |---|---|---|---|
@@ -80,7 +80,10 @@ NEEDS YOU · idle · COS/1 · w:p0 · 12m
 | blocked / done / idle | limit・error | 任意 | STOPPED |
 | blocked / done / idle | approval・question・input・review | you | NEEDS YOU |
 | blocked / done / idle | 任意 | 他者 | WAITING ON OTHERS |
-| blocked / done / idle | なし | — | BLOCKED / DONE / IDLE |
+| blocked | なし | — | NEEDS YOU（理由は `—（宣言なし）`） |
+| done / idle など | なし | — | DONE / IDLE など状態のグループ |
+
+blocked は Agent が画面で何かを尋ねている状態なので、宣言がなくてもあなた待ちとして NEEDS YOU に入れます。理由は `—（宣言なし）` と出し、宣言つきと見分けられるようにします。失効した宣言は「なし」として扱います。
 
 宣言より Herdr の実状態を優先します。
 
@@ -159,7 +162,7 @@ herdr-agent-board list --stats   # 読み取ったバイト数を出す
 
 ## Herdr App（herdr-core）
 
-Herdr App 向けには、同じボードを Mod（`../herdr-app-agent-board/`）として出します。Mod は `feed` を呼んで JSON を受け取ります。`feed` は `hc ls --json` と `hc get <t> --json` で herdr-core の Agent を集め、上と同じ規則でトランスクリプトと宣言を対応づけて分類します。herdr-core の状態 `blocked` は Herdr TUI の blocked と同じに扱います。
+Herdr App 向けには、同じボードを Mod（`../herdr-app-agent-board/`）として出します。Mod は `feed` を呼んで JSON を受け取ります。`feed` は `hc ls --json` と `hc get <t> --json` で herdr-core の Agent を集め、上と同じ規則でトランスクリプトと宣言を対応づけて分類します。herdr-core の状態 `blocked` は Herdr TUI の blocked と同じに扱います（宣言がなければ NEEDS YOU）。
 
 `feed` は呼ばれるたびに新しいプロセスなので、読んだ位置と集計結果を次の場所に保存し、次の回はその続きから読みます。消しても次の回に読み直すだけです。
 

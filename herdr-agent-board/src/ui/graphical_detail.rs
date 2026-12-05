@@ -158,6 +158,10 @@ fn reason(width: usize, view: &detail::View<'_>) -> Frame {
         matches!(view.reason(), Some((_, DeclState::Active))) && view.row.group == Group::NeedsYou;
     let border = if hot { Color::Yellow } else { Color::DarkGrey };
     let lines = match view.reason() {
+        None if view.row.undeclared_need() => vec![line(
+            format!("{}  Herdr では blocked", crate::board::UNDECLARED),
+            Style::fg(group_color(view.row.group)),
+        )],
         None => vec![line("—", dim())],
         Some((decl, DeclState::Active)) => vec![
             vec![

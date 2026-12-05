@@ -76,7 +76,22 @@ exec("herdr-agent-board", ["feed"]) ─┘
 ```
 
 - 状態は `agents()` で受け、変化があればすぐ、それ以外は 2 秒ごとに `herdr-agent-board feed` を呼びます。ウィンドウが隠れているあいだは呼ばず、見えたら取り直します
-- 分類は Rust 側（TUI 版と同じ規則）だけが行います。`agents()` の状態が feed より新しいあいだは、その Agent を状態のグループに仮に置き、次の feed で正します
+- 分類は Rust 側（TUI 版と同じ規則）だけが行います。`agents()` の状態が feed より新しいあいだは、その Agent を状態のグループ（blocked なら NEEDS YOU）に仮に置き、次の feed で正します
+
+### 分類
+
+上から順に当てはめます（`herdr-agent-board/src/board.rs` の `classify`）。
+
+| herdr-core の状態 | 宣言の kind | waiting_for | グループ |
+|---|---|---|---|
+| working | 任意 | 任意 | WORKING（宣言は stale と表示） |
+| blocked / done / idle | limit・error | 任意 | STOPPED |
+| blocked / done / idle | approval・question・input・review | you | NEEDS YOU |
+| blocked / done / idle | 任意 | 他者 | WAITING ON OTHERS |
+| blocked | なし | — | NEEDS YOU（理由は `—（宣言なし）`） |
+| done / idle など | なし | — | DONE / IDLE など状態のグループ |
+
+宣言のあとに新しいターンが始まった宣言は失効で、「なし」として扱います。
 - `feed` は 1 回ごとのプロセスなので、読んだ位置と集計結果を `~/.local/state/herdr/plugins/agent-board/feed-cache/` に保存し、次の回は追記分だけを読みます。出力の形は [`../herdr-agent-board/docs/feed.md`](../herdr-agent-board/docs/feed.md)
 - feed が失敗したら `agents()` だけで一覧を出し、詳細と右下に理由を出します
 

@@ -77,6 +77,7 @@ pub fn lines(row: &Row, session: Option<&Session>, now: i64) -> Vec<Line> {
                 time::ago(now - d.since_epoch())
             )));
         }
+        None if row.undeclared_need() => out.push(Line::plain(crate::board::UNDECLARED)),
         None => out.push(Line::plain("—")),
     }
 

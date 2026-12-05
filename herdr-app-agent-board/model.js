@@ -59,9 +59,17 @@ export function ago(seconds) {
   return `${Math.floor(s / 86400)}d${Math.floor((s % 86400) / 3600)}h`;
 }
 
+/** The reason shown for NEEDS YOU when nothing was declared (board.rs UNDECLARED). */
+export const UNDECLARED = "—（宣言なし）";
+
+// Only for the moment before the next feed: with no declaration known, a
+// blocked agent is waiting on you, as board.rs classifies it.
 function ofStatus(status) {
-  return ["working", "blocked", "done", "idle"].includes(status) ? status : "other";
+  if (status === "blocked") return "needs_you";
+  return ["working", "done", "idle"].includes(status) ? status : "other";
 }
+
+const reasonOf = (status) => (status === "blocked" ? UNDECLARED : "—");
 
 /** A row from the live agent alone: no transcript, no declaration. */
 function liveOnly(a, now, why) {
@@ -76,7 +84,7 @@ function liveOnly(a, now, why) {
     tokens_label: null,
     progress: null,
     declaration: null,
-    reason: "—",
+    reason: reasonOf(a.status),
     stalled_minutes: null,
     unreadable: why,
     session: null,
@@ -102,7 +110,7 @@ export function rows(live, feed, error, now) {
     let row;
     if (r && r.state === a.status) row = { ...r };
     // Keep what the transcript says; only the grouping waits for the next feed.
-    else if (r) row = { ...r, group: ofStatus(a.status), state: a.status, declaration: null, reason: "—", stalled_minutes: null };
+    else if (r) row = { ...r, group: ofStatus(a.status), state: a.status, declaration: null, reason: reasonOf(a.status), stalled_minutes: null };
     else row = liveOnly(a, now, why);
     row.live = a;
     row.place = [a.space_name, /^\d+$/.test(a.tab_name ?? "") ? `tab ${a.tab_name}` : a.tab_name].filter(Boolean).join(" / ");

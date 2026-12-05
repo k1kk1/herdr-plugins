@@ -90,7 +90,16 @@ pub enum DeclState {
     Expired,
 }
 
-/// Section 7's decision table, evaluated top to bottom.
+/// Section 7's decision table, evaluated top to bottom:
+///
+/// 1. working → WORKING (a declaration is only shown as stale)
+/// 2. declared limit or error → STOPPED
+/// 3. declared approval, question, input or review waiting on you → NEEDS YOU
+/// 4. declared waiting on someone else → WAITING ON OTHERS
+/// 5. nothing declared and blocked → NEEDS YOU
+/// 6. nothing declared otherwise → the state's own group
+///
+/// An expired declaration counts as none.
 ///
 /// `kind = error` goes to STOPPED and `kind = review` waiting on you goes to
 /// NEEDS YOU; the spec leaves both open (§12), and these are the readings
@@ -100,6 +109,11 @@ pub fn classify(state: &str, decl: Option<(&Declaration, DeclState)>) -> Group {
         return Group::Working;
     }
     let Some((decl, DeclState::Active)) = decl else {
+        // Blocked means the agent is asking something on screen: that is a
+        // request to you even when nothing was declared.
+        if state == "blocked" {
+            return Group::NeedsYou;
+        }
         return Group::of_state(state);
     };
     if !matches!(state, "blocked" | "done" | "idle") {
@@ -125,6 +139,9 @@ pub fn decl_state(state: &str, decl: &Declaration, last_turn_start: Option<i64>)
         _ => DeclState::Active,
     }
 }
+
+/// The reason shown for NEEDS YOU when nothing was declared.
+pub const UNDECLARED: &str = "—（宣言なし）";
 
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -158,8 +175,15 @@ impl Row {
                 time::ago(now - d.since_epoch())
             ),
             Some((d, DeclState::Stale)) => format!("stale: {} · {}", d.kind.label(), d.what),
+            _ if self.undeclared_need() => UNDECLARED.into(),
             _ => "—".into(),
         }
+    }
+
+    /// In NEEDS YOU without a live declaration: Herdr says blocked, and
+    /// nothing says why.
+    pub fn undeclared_need(&self) -> bool {
+        self.group == Group::NeedsYou && !matches!(self.decl, Some((_, DeclState::Active)))
     }
 }
 
@@ -532,7 +556,21 @@ mod tests {
         // no declaration: Herdr's own state
         assert_eq!(group("done", None), Group::Done);
         assert_eq!(group("idle", None), Group::Idle);
-        assert_eq!(group("blocked", None), Group::Blocked);
+        assert_eq!(group("blocked", None), Group::NeedsYou);
+    }
+
+    #[test]
+    fn blocked_follows_the_declaration_and_needs_you_without_one() {
+        assert_eq!(group("blocked", None), Group::NeedsYou);
+        assert_eq!(group("blocked", Some((DeclKind::Question, "alice"))), Group::WaitingOnOthers);
+        assert_eq!(group("blocked", Some((DeclKind::Limit, "you"))), Group::Stopped);
+        assert_eq!(group("blocked", Some((DeclKind::Error, "build-session"))), Group::Stopped);
+        // An expired declaration is no declaration.
+        let d = decl(DeclKind::Question, "alice");
+        assert_eq!(classify("blocked", Some((&d, DeclState::Expired))), Group::NeedsYou);
+        // Other states without a declaration keep their own group.
+        assert_eq!(group("done", None), Group::Done);
+        assert_eq!(group("unknown", None), Group::Other);
     }
 
     #[test]
@@ -569,11 +607,11 @@ mod tests {
         model.refresh_from(&snapshot);
         assert_eq!(model.rows.len(), 2);
         let claude = &model.rows[0];
-        assert_eq!(claude.group, Group::Blocked);
+        assert_eq!(claude.group, Group::NeedsYou);
         assert_eq!(claude.title, "直す");
         assert_eq!(claude.place, "main/dev");
         assert_eq!(claude.elapsed.as_deref(), Some("5m"));
-        assert_eq!(claude.reason(0), "—");
+        assert_eq!(claude.reason(0), UNDECLARED);
         assert!(claude.unreadable.is_some());
         assert_eq!(model.rows[1].group, Group::Other);
         assert_eq!(model.rows[1].title, "logs");

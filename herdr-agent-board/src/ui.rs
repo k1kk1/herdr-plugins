@@ -684,6 +684,9 @@ fn card(
                     Style::fg(Color::DarkGrey).on(bg),
                 );
             }
+            _ if row.undeclared_need() => {
+                frame.text(start, y, crate::board::UNDECLARED, available, Style::fg(color).on(bg));
+            }
             _ => {
                 if let Some(p) = row.progress {
                     let filled = ((p.min(100) as usize * 16) + 50) / 100;

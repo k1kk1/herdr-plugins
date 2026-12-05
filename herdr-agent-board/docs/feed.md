@@ -78,7 +78,7 @@ herdr-agent-board feed --pretty   # 整形して出す
 | `tokens` / `tokens_label` | number \| null / string \| null | トークン量と `39.3k` 表記。Claude は cache read を含めない |
 | `progress` | number \| null | 計画の完了項目 ÷ 全体（%、重みなし）。計画が無ければ null |
 | `declaration` | object \| null | 対応する最新の宣言（下表） |
-| `reason` | string | `approval · you · 内容 · 5m`、stale なら `stale: kind · 内容`、ほかは `—` |
+| `reason` | string | `approval · you · 内容 · 5m`、stale なら `stale: kind · 内容`、宣言のない NEEDS YOU は `—（宣言なし）`、ほかは `—` |
 | `stalled_minutes` | number \| null | WORKING で最後の出来事から 10 分以上なら、その分数 |
 | `unreadable` | string \| null | 詳細を出せない理由（`セッションログが見つからない` など） |
 | `session` | object \| null | `id`・`path`・`truncated`（末尾 32 MB だけを読んだ）・`started`・`last_event` |
@@ -100,4 +100,4 @@ herdr-agent-board feed --pretty   # 整形して出す
 
 ### 分類
 
-Herdr TUI 版と同じ表です（README の「分類」）。herdr-core の `blocked` は TUI の blocked と同じに扱います。宣言より herdr-core の実状態を優先し、working のあいだの宣言は stale、宣言のあとに新しいターンが始まっていれば expired です。
+Herdr TUI 版と同じ表です（README の「分類」）。herdr-core の `blocked` は TUI の blocked と同じに扱い、宣言がなければ NEEDS YOU に入れて `reason` を `—（宣言なし）` にします。`group` の `blocked` は今の規則では出ません（値としては残しています）。宣言より herdr-core の実状態を優先し、working のあいだの宣言は stale、宣言のあとに新しいターンが始まっていれば expired です。
