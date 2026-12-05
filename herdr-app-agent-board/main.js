@@ -5,40 +5,33 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, spaces, nextCommand, exec, home, appHome, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window } from "herdr";
+import { agents, spaces, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
 import { SHOWN, summaries, parseShortstat, shortFolder } from "./spaces.js";
+import { feedState, refreshFeed } from "./hub.js";
+import { drawerView } from "./drawer.js";
 
+// The dialog reads the feed every 2 s, the drawer every 5 s; both share one run (hub.js).
 const POLL_MS = 2000;
+const DRAWER_POLL_MS = 5000;
 const SPLIT_WIDTH = 900;
 const SPINNER = ["◐", "◓", "◑", "◒"];
 // git diff per space folder: at most this often, and only while the space view shows.
 const GIT_MS = 30000;
 
-// Where `herdr-agent-board` may be: built beside this mod (the repo), or installed.
-function binaries() {
-  return [
-    `${appHome()}/mods/agent-board/../herdr-agent-board/target/release/herdr-agent-board`,
-    `${home()}/.local/bin/herdr-agent-board`,
-    "herdr-agent-board",
-  ];
-}
-
 export default class AgentBoard extends View {
   init(initial, cx) {
-    this.feed = null;
-    this.error = null;
-    this.loading = false;
-    this.again = false;
-    this.bin = null;
+    // `props.view: "drawer"`: the floating drawer on a window edge (drawer.js).
+    const given = { ...(props() ?? {}), ...(initial ?? {}) };
+    this.drawer = given.view === "drawer";
+    this.poll = this.drawer ? DRAWER_POLL_MS : POLL_MS;
     this.signature = "";
-    this.loadedAt = 0;
     // `props.select`: the agent to select first, e.g. tab.new {mod, props: {select: "t3"}}.
-    this.selected = initial?.select ?? null;
+    this.selected = given.select ?? null;
     this.detailOpen = false;
     this.section = 0;
     // "agents" (the default on open) or "spaces"; `spaceFilter` narrows the agents to one space.
-    this.mode = initial?.view === "spaces" ? "spaces" : "agents";
+    this.mode = given.view === "spaces" ? "spaces" : "agents";
     this.spaceFilter = null;
     this.selectedSpace = null;
     // `${machine}|${folder}` → { at, stat: {files, added, removed} | null, running }.
@@ -61,60 +54,23 @@ export default class AgentBoard extends View {
         cx.notify();
       }
     });
-    this.refresh(cx);
-    cx.timer.every(POLL_MS, (cx) => {
+    refreshFeed(cx, this.poll / 2);
+    cx.timer.every(this.poll, (cx) => {
       if (window()?.visible === false) return;
-      this.refresh(cx);
+      refreshFeed(cx, this.poll / 2);
     });
+  }
+
+  get feed() {
+    return feedState().feed;
+  }
+
+  get error() {
+    return feedState().error;
   }
 
   refresh(cx) {
-    if (this.loading) {
-      this.again = true;
-      return;
-    }
-    this.loading = true;
-    cx.spawn(async (cx) => {
-      try {
-        const { feed, error } = await this.load();
-        this.loadedAt = Date.now();
-        if (feed) {
-          this.feed = feed;
-          this.error = null;
-        } else {
-          this.error = error;
-        }
-      } finally {
-        this.loading = false;
-      }
-      cx.notify();
-      if (this.again) {
-        this.again = false;
-        this.refresh(cx);
-      }
-    });
-  }
-
-  async load() {
-    const tried = [];
-    for (const bin of this.bin ? [this.bin] : binaries()) {
-      let r;
-      try {
-        r = await exec(bin, ["feed"], { timeout: 20000 });
-      } catch (err) {
-        tried.push(`${bin}: ${err}`);
-        continue;
-      }
-      if (r.code !== 0) return { error: (r.stderr || r.stdout || `exit ${r.code}`).trim() };
-      this.bin = bin;
-      try {
-        return { feed: JSON.parse(r.stdout) };
-      } catch (err) {
-        return { error: `feed の出力が JSON でない: ${err}` };
-      }
-    }
-    this.bin = null;
-    return { error: `herdr-agent-board が見つからない（${tried.join(" / ")}）` };
+    refreshFeed(cx);
   }
 
   close() {
@@ -135,12 +91,21 @@ export default class AgentBoard extends View {
     // A status change is worth a fresh feed now, not in up to two seconds.
     const signature = live.map((a) => `${a.address}:${a.status}`).join(",");
     // So is coming back after the window was covered and polling paused.
-    const behind = now - this.loadedAt > POLL_MS * 2;
+    const loadedAt = feedState().loadedAt;
+    const behind = now - loadedAt > this.poll * 2;
     if (signature !== this.signature || behind) {
       this.signature = signature;
-      if (!checking() && this.loadedAt) this.refresh(cx);
+      if (!checking() && loadedAt) refreshFeed(cx);
     }
     const all = rows(live, this.feed, this.error, now);
+    if (this.drawer) {
+      setAgentOrder(all.map((r) => r.address));
+      return drawerView(t, all, now, placement(), {
+        error: this.error,
+        focus: (r) => this.focus(r),
+        board: () => run("mod.open", { name: "agent-board" }),
+      });
+    }
     const spaceList = spaces();
     if (this.spaceFilter && !spaceList.some((s) => s.id === this.spaceFilter)) this.spaceFilter = null;
     const list = this.spaceFilter ? all.filter((r) => r.live?.space === this.spaceFilter) : all;
