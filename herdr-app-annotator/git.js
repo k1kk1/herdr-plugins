@@ -13,7 +13,6 @@ import { isMarkdownPath } from "./workspace-state.js";
 
 export const READ_ONLY_GIT_FLAGS = [
   "--no-optional-locks",
-  "--literal-pathspecs",
   "-c",
   "core.fsmonitor=false",
   "-c",
@@ -39,7 +38,8 @@ export async function runReadOnlyGit(exec, cwd, args, options = {}) {
   if (!ALLOWED_SUBCOMMANDS.has(subcommand)) {
     throw new Error(`Refusing non-read-only git subcommand: ${String(subcommand)}`);
   }
-  return exec("git", [...READ_ONLY_GIT_FLAGS, ...args], {
+  const pathFlags = options.literalPathspecs ? ["--literal-pathspecs"] : [];
+  return exec("git", [...READ_ONLY_GIT_FLAGS, ...pathFlags, ...args], {
     cwd,
     on: options.on ?? null,
     timeout: options.timeout ?? 15000,
@@ -194,7 +194,7 @@ export async function loadFileDiff({
     args = ["diff", "--cached", "--no-ext-diff", "--no-textconv", "--no-color", "-U3", "--", file.path];
   }
 
-  const res = await runReadOnlyGit(exec, root, args, { on });
+  const res = await runReadOnlyGit(exec, root, args, { on, literalPathspecs: true });
   if (res.code !== 0) {
     throw new Error(res.stderr || "git diff failed");
   }
