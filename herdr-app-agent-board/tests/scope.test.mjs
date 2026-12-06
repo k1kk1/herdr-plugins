@@ -21,3 +21,17 @@ test('pane ancestry handles shells and cycles without inventing siblings', () =>
   const terminals = [{ address: 'child', parent: 'shell' }, { address: 'shell', parent: 'a' }, { address: 'other', parent: 'other' }];
   assert.deepEqual(scopedRows(withShell, 'pane', { terminal: 'a' }, terminals).map(r => r.address), ['child']);
 });
+
+test('missing terminal parent uses resolved live ancestry without overriding a known terminal parent', () => {
+  const list = [
+    { address: 'null-parent', live: { parent: 'a' } },
+    { address: 'missing-parent', live: { parent: 'a' } },
+    { address: 'different-parent', live: { parent: 'a' } },
+  ];
+  const terminals = [
+    { address: 'null-parent', parent: null },
+    { address: 'missing-parent' },
+    { address: 'different-parent', parent: 'other' },
+  ];
+  assert.deepEqual(scopedRows(list, 'pane', { terminal: 'a' }, terminals).map(r => r.address), ['null-parent', 'missing-parent']);
+});
