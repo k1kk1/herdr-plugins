@@ -21,7 +21,7 @@ herdr-agent-board feed --pretty   # 整形して出す
 
 載せるのは、状態を報告しているターミナル（`status` がある）と、Claude Code・Codex を動かしているターミナルです。シェルだけのターミナルは載せません。
 
-ターミナルとトランスクリプトは、Herdr TUI 版と同じ規則で対応づけます。cwd（`foreground.cwd`・`cwd`）にあるトランスクリプトのうち、見出しがターミナルのタイトルと一致するもの、無ければほかの Agent が取っていない最新のものです。Codex のタイトルの末尾 ` | <フォルダー>` と、先頭のスピナー記号は除いて比べます。対応づけたセッションは、セッション ID で区別します。
+ターミナルとトランスクリプトは、明示されたセッション参照がある場合に限り対応づけます。同じ cwd やタイトルだけでは別 Agent のログを誤って表示し得るため照合しません。現在の herdr-core の端末情報からはセッション参照を取得できないため、通常はトランスクリプト由来の詳細を表示できません。
 
 `hc` は `$AGENT_BOARD_HC`、`PATH` の `hc`、`~/.local/bin/hc` の順に探します。
 
@@ -71,7 +71,8 @@ herdr-agent-board feed --pretty   # 整形して出す
 | `state` | string | herdr-core の状態 `working` `blocked` `done` `idle`、報告がなければ `unknown` |
 | `kind` | string \| null | `claude` `codex`、それ以外は null |
 | `agent` | string \| null | プログラム名（`status.app` か `foreground.name`） |
-| `title` | string | 見出し。Claude は ai-title、Codex は thread_name、無ければタイトル・フォルダー名 |
+| `title` | string | 検証済みセッションの見出し、なければ端末タイトル・フォルダー名 |
+| `identity_verified` | boolean | セッション参照によってログの対象を確認できた場合のみ true |
 | `place` | string | `herdr.space`/`herdr.tab` ラベル（`<space>/<tab>`）、無ければターミナル名 |
 | `cwd` | string \| null | 作業フォルダー |
 | `elapsed` | string \| null | 経過（`12m`）。working はターン開始から、ほかは最後の出来事から。トランスクリプトが無ければ状態が変わってから |

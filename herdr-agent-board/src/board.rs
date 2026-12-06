@@ -229,6 +229,9 @@ impl Model {
         let hints: Vec<PaneHint> = panes
             .iter()
             .filter_map(|p| {
+                // A working directory or title is not a session identity.
+                // Only an explicit Herdr session reference can authorize a transcript join.
+                p.session_ref.as_ref()?;
                 Some(PaneHint {
                     pane_id: p.pane_id.clone(),
                     kind: p.kind?,
@@ -298,7 +301,7 @@ impl Model {
 
             if let Some(decl) = self
                 .declarations
-                .latest_for(session_id.as_deref(), Some(row.title.as_str()), &pane.pane_id)
+                .latest_for(session_id.as_deref(), None, &pane.pane_id)
             {
                 let state = decl_state(&pane.state, decl, last_turn_start);
                 row.decl = Some((decl.clone(), state));
@@ -369,6 +372,11 @@ pub struct PaneFacts {
 }
 
 impl PaneFacts {
+    #[cfg(test)]
+    pub(crate) fn set_test_session_path(&mut self, path: &std::path::Path) {
+        self.session_ref = Some(("path".into(), path.to_string_lossy().into_owned()));
+    }
+
     fn fallback_title(&self) -> String {
         self.title
             .clone()

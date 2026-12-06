@@ -16,7 +16,7 @@ const terminalChild = {
 };
 
 const feedRow = (address, state, group) => ({
-  address, state, group, kind: "codex", title: address, reason: "—", declaration: null,
+  address, state, group, identity_verified: true, kind: "codex", title: address, reason: "—", declaration: null,
   timeline: [], activity: new Array(30).fill(0), turns: { count: 0, skipped: 0, items: [] },
   plan: [], last_reply: null,
 });
@@ -179,4 +179,24 @@ test("unnamed multi-generation agents and duplicate titles disambiguate with add
   assert.equal(list.find((row) => row.address === "t2b").title, "Fix bug (t2b)");
   assert.equal(needsYouCount(list), 3);
   assert.equal(counts(list).needs_you, 3);
+});
+
+test('unverified feed content is discarded while the blocked OSC message remains a report', () => {
+  const agent = { address: 't2m', status: 'blocked', app: 'codex', title: '', space: 's1', since: 1000 };
+  const terminal = { address: 't2m', state: 'live', report: { state: 'blocked', kind: 'question', app: 'codex', msg: 'Test question?' }, program: { key: 'codex', name: 'Codex', agent: true } };
+  const stale = { ...feedRow('t2m', 'blocked', 'needs_you'), identity_verified: false, title: 'Unrelated old heading', reason: 'old declaration', last_reply: 'old reply' };
+  const row = rows([agent], { agents: [stale] }, null, 2000, [terminal])[0];
+  assert.equal(row.reason, '報告: Test question?');
+  assert.notEqual(row.title, stale.title);
+  assert.equal(row.last_reply, null);
+  assert.equal(row.declaration, null);
+  const legacy = rows([agent], { agents: [{ ...stale, identity_verified: undefined }] }, null, 2000, [terminal])[0];
+  assert.notEqual(legacy.title, stale.title);
+});
+
+test('OSC msg without blocked report is not interpreted as a waiting reason', () => {
+  const agent = { address: 't1', status: 'blocked', app: 'codex', title: '', space: 's1' };
+  const terminal = { address: 't1', report: { state: 'working', msg: 'not a question' } };
+  const row = rows([agent], null, null, 2000, [terminal])[0];
+  assert.equal(row.reason, '—（宣言なし）');
 });

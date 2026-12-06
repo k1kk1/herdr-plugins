@@ -85,6 +85,7 @@ fn agent(row: &Row, session: Option<&Session>, now: i64) -> Value {
     });
     let mut out = json!({
         "address": row.pane_id,
+        "identity_verified": row.session.is_some(),
         "group": row.group.key(),
         "group_label": row.group.label(),
         "state": row.state,
@@ -253,6 +254,17 @@ mod tests {
         model
     }
 
+    fn verified_panes(home: &Path, ls: &Value, details: &std::collections::HashMap<String, Value>) -> Vec<PaneFacts> {
+        let mut panes = parse_terminals(ls, details, 1_000_000);
+        let claude = home.join(".claude/projects/-w").join(format!("{CLAUDE_ID}.jsonl"));
+        let codex = home.join(".codex/sessions/2026/11/21").join(format!("rollout-2026-11-21T00-00-00-{CODEX_ID}.jsonl"));
+        for pane in &mut panes {
+            if pane.pane_id == "t3" { pane.set_test_session_path(&claude); }
+            if pane.pane_id == "t4" { pane.set_test_session_path(&codex); }
+        }
+        panes
+    }
+
     fn by_address<'a>(out: &'a Value, address: &str) -> &'a Value {
         out["agents"].as_array().unwrap().iter().find(|a| a["address"] == address).unwrap()
     }
@@ -309,7 +321,7 @@ mod tests {
             pane: None,
         });
         let now = time::parse("2026-11-21T01:05:00Z").unwrap();
-        model.refresh_panes(parse_terminals(&ls, &details, 1_000_000), &mut |_| None);
+        model.refresh_panes(verified_panes(&home, &ls, &details), &mut |_| None);
         let out = build(&model, now);
 
         assert_eq!(out["schema"], SCHEMA);
@@ -352,6 +364,22 @@ mod tests {
     }
 
     #[test]
+    fn same_directory_does_not_claim_unrelated_transcript() {
+        let home = temp("no-session-identity");
+        write_home(&home);
+        let (ls, details) = hc_output();
+        let mut model = model_at(&home);
+        model.refresh_panes(parse_terminals(&ls, &details, 1_000_000), &mut |_| None);
+        let out = build(&model, 1_000_000);
+        for id in ["t3", "t4"] {
+            let row = by_address(&out, id);
+            assert_eq!(row["identity_verified"], false);
+            assert!(row["session"].is_null());
+            assert!(row["last_reply"].is_null());
+        }
+    }
+
+    #[test]
     fn undeclared_blocked_is_needs_you_with_its_own_reason() {
         let home = temp("undeclared");
         write_home(&home);
@@ -377,7 +405,7 @@ mod tests {
         let mut cache = Cache::open(Some(dir.clone()));
         let mut model = cache.model();
         model.locator.set_home(&home);
-        model.refresh_panes(parse_terminals(&ls, &details, 1_000_000), &mut |f| cache.session(f));
+        model.refresh_panes(verified_panes(&home, &ls, &details), &mut |f| cache.session(f));
         cache.save(&mut model).unwrap();
         let first_len = std::fs::metadata(&claude).unwrap().len();
         assert!(dir.join(format!("sessions/{CLAUDE_ID}.json")).is_file());
@@ -391,7 +419,7 @@ mod tests {
         let mut cache = Cache::open(Some(dir.clone()));
         let mut model = cache.model();
         model.locator.set_home(&home);
-        model.refresh_panes(parse_terminals(&ls, &details, 1_000_000), &mut |f| cache.session(f));
+        model.refresh_panes(verified_panes(&home, &ls, &details), &mut |f| cache.session(f));
         let session = model.sessions.values().find(|s| s.id == CLAUDE_ID).unwrap();
         // Two turns: the first from the cache, the second read just now.
         assert_eq!(session.turns.len(), 2);

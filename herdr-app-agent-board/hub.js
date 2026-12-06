@@ -26,6 +26,7 @@ const hub = {
 // Where `herdr-agent-board` may be: built beside this mod (the repo), or installed.
 function binaries() {
   return [
+    `${appHome()}/mods/agent-board-personal/../herdr-agent-board/target/release/herdr-agent-board`,
     `${appHome()}/mods/agent-board/../herdr-agent-board/target/release/herdr-agent-board`,
     `${home()}/.local/bin/herdr-agent-board`,
     "herdr-agent-board",

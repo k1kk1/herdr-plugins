@@ -259,7 +259,9 @@ export function boardRows(live, feed, error, now, terminalList = []) {
         if (a[key] == null && ancestry.loc[key] != null) a[key] = ancestry.loc[key];
       }
     }
-    const r = byAddress.get(a.address);
+    const candidate = byAddress.get(a.address);
+    // Old feeds and inferred session matches have no evidence of transcript identity.
+    const r = candidate?.identity_verified === true ? candidate : null;
     const why = r ? null : feed ? "feed にこの Agent が無い（herdr-core の別マシンか、まだ読んでいない）" : error ?? "読み込み中…";
     let row;
     if (r && r.state === a.status) row = { ...r };
@@ -274,6 +276,11 @@ export function boardRows(live, feed, error, now, terminalList = []) {
       row.stalled_minutes = null;
     }
     if (a.parent && a.approvalWaiting && row.group === "needs_you" && !row.declaration) row.reason = "承認待ち";
+    // OSC 7501 msg is the program's own status text, not necessarily the complete question.
+    const report = terminal?.report;
+    if (a.status === "blocked" && report?.state === "blocked" && trimText(report.msg)) {
+      row.reason = `報告: ${trimText(report.msg)}`;
+    }
     const titleInfo = baseTitleOf(a, terminal, r);
     row.title = titleInfo.title;
     titleInfoByRow.set(row, titleInfo);
