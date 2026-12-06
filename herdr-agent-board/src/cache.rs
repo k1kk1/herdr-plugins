@@ -25,7 +25,7 @@ use crate::transcript::Session;
 
 /// Bumped whenever a cached shape or its meaning changes; older caches are
 /// then ignored and rebuilt.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 /// Session files nobody read for this long are removed.
 const KEEP: Duration = Duration::from_secs(14 * 86_400);
 
@@ -172,5 +172,28 @@ fn prune(dir: &Path, live: &[PathBuf]) {
         if old {
             let _ = std::fs::remove_file(path);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::locate::Found;
+    use crate::transcript::Kind;
+
+    #[test]
+    fn an_old_parser_cache_is_rejected_for_rebuild() {
+        let dir = std::env::temp_dir().join(format!("agent-board-old-cache-{}", std::process::id()));
+        let sessions = dir.join("sessions");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&sessions).unwrap();
+        let session = Session::open(Kind::Codex, "worker", "/unused");
+        let saved = Saved { version: VERSION - 1, session };
+        std::fs::write(sessions.join("worker.json"), serde_json::to_string(&saved).unwrap()).unwrap();
+
+        let mut cache = Cache::open(Some(dir.clone()));
+        let found = Found { kind: Kind::Codex, id: "worker".into(), path: PathBuf::from("/unused") };
+        assert!(cache.session(&found).is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

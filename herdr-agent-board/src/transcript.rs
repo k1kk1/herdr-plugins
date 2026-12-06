@@ -313,7 +313,11 @@ impl Session {
                 if text.trim().is_empty() {
                     return;
                 }
-                self.begin_turn(at, clean_prompt(&text));
+                let prompt = clean_prompt(&text);
+                if is_injected(&prompt) {
+                    return;
+                }
+                self.begin_turn(at, prompt);
             }
             Some("assistant") => {
                 if v.get("isSidechain").and_then(Value::as_bool) == Some(true) {
@@ -683,6 +687,9 @@ fn is_injected(text: &str) -> bool {
         || t.starts_with("<user_instructions")
         || t.starts_with("<permissions")
         || t.starts_with("<turn_aborted")
+        || t.starts_with("<task-notification")
+        || t.starts_with("<hc>")
+        || t.starts_with("<hc ")
 }
 
 /// Unwrap Claude's slash-command envelope and drop system reminders.
@@ -919,6 +926,27 @@ mod tests {
         assert_eq!(s.last_reply.as_deref(), Some("終わりました"));
         assert_eq!(s.timeline.first().unwrap().text, "再開して");
         assert_eq!(s.timeline.last().unwrap().kind, EventKind::Compact);
+    }
+
+    #[test]
+    fn task_notifications_and_hc_reports_are_not_user_turns() {
+        let codex = codex(&[
+            r#"{"timestamp":"2026-11-21T00:00:01Z","type":"event_msg","payload":{"type":"task_started"}}"#,
+            r#"{"timestamp":"2026-11-21T00:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<task-notification>worker waiting</task-notification>"}]}}"#,
+            r#"{"timestamp":"2026-11-21T00:00:03Z","type":"event_msg","payload":{"type":"user_message","message":"<hc>t1s is blocked</hc>"}}"#,
+            r#"{"timestamp":"2026-11-21T00:00:04Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"実際の依頼"}]}}"#,
+            r#"{"timestamp":"2026-11-21T00:00:05Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"確認します"}]}}"#,
+        ]);
+        assert_eq!(codex.turns.len(), 1);
+        assert_eq!(codex.turns[0].prompt, "実際の依頼");
+        assert!(codex.timeline.iter().all(|event| !event.text.contains("task-notification") && !event.text.contains("t1s is blocked")));
+
+        let claude = claude(&[
+            r#"{"type":"user","timestamp":"2026-11-21T00:00:02Z","message":{"content":"<task-notification>worker waiting</task-notification>"}}"#,
+            r#"{"type":"user","timestamp":"2026-11-21T00:00:03Z","message":{"content":"<hc>t1s is blocked</hc>"}}"#,
+        ]);
+        assert!(claude.turns.is_empty());
+        assert!(claude.timeline.is_empty());
     }
 
     #[test]

@@ -16,7 +16,7 @@ const MINUTES = 30;
  * (`model.rows`), each with its live agent in `row.live`.
  */
 export function summaries(spaceList, rowList, now) {
-  return spaceList.map((s) => {
+  const rows = spaceList.map((s, originalIndex) => {
     const mine = rowList.filter((r) => r.live?.space === s.id);
     const counts = Object.fromEntries(URGENCY.map((g) => [g, 0]));
     for (const r of mine) counts[r.group] += 1;
@@ -52,19 +52,35 @@ export function summaries(spaceList, rowList, now) {
       last,
       activity,
       stalled,
+      originalIndex,
     };
   });
+  return rows.sort((a, b) => {
+    if (!a.agents !== !b.agents) return a.agents ? -1 : 1;
+    const urgency = (group) => group == null ? URGENCY.length : URGENCY.indexOf(group);
+    return urgency(a.group) - urgency(b.group) || a.originalIndex - b.originalIndex;
+  }).map(({ originalIndex, ...s }) => s);
+}
+
+/** Prefer the active occupied space, then the most urgent occupied space. */
+export function initialSpaceIndex(spaceRows) {
+  const active = spaceRows.findIndex((s) => s.active && s.agents > 0);
+  if (active >= 0) return active;
+  const occupied = spaceRows.findIndex((s) => s.agents > 0);
+  if (occupied >= 0) return occupied;
+  return Math.max(0, spaceRows.findIndex((s) => s.active));
 }
 
 /** `3 files changed, 10 insertions(+), 2 deletions(-)` → numbers; no output means a clean tree. */
 export function parseShortstat(text) {
   const t = (text ?? "").trim();
   const num = (re) => Number((t.match(re) ?? [])[1] ?? 0);
-  return {
+  const stat = {
     files: num(/(\d+) files? changed/),
     added: num(/(\d+) insertions?\(\+\)/),
     removed: num(/(\d+) deletions?\(-\)/),
   };
+  return stat.files || stat.added || stat.removed ? stat : null;
 }
 
 /** `~/src/app` for a folder under home. */

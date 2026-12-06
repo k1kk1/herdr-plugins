@@ -8,7 +8,9 @@
 
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { LABEL, UNDECLARED, groupColor, glyph } from "./model.js";
+import { home } from "herdr";
+import { LABEL, groupColor, glyph } from "./model.js";
+import { agentCount, childCardLabel, secondLine as lineForRow, showsReason } from "./presentation.js";
 
 /** The px the layout's `peek` shows: the edge column. */
 export const PEEK = 52;
@@ -18,12 +20,10 @@ const SPINNER = ["◐", "◓", "◑", "◒"];
 
 /** The card's second line: the reason when declared, else the start of the last reply. */
 export function secondLine(r) {
-  const d = r.declaration;
-  if (d && (d.state === "active" || d.state === "stale")) return r.reason;
-  if (r.reason === UNDECLARED) return UNDECLARED;
-  if (r.progress != null) return `計画 ${r.progress}%`;
-  const said = (r.last_reply ?? "").split("\n").map((l) => l.trim()).find(Boolean);
-  return said ?? r.unreadable ?? "—";
+  const line = lineForRow(r, home());
+  const text = line.kind === "plan" ? `計画 ${line.progress}%` : line.text;
+  const children = childCardLabel(r.children);
+  return children ? `${text} · ${children}` : text;
 }
 
 function badge(t, kind) {
@@ -56,7 +56,7 @@ export function drawerView(t, list, now, place, on) {
       .child(div().text_size(8.5).text_color(t.dim).child("NEEDS")),
     h_flex().px(10).gap(8).items_center()
       .child(div().font_semibold().text_color(t.accent).child("◆ Agent Board"))
-      .child(div().text_size(12).text_color(t.dim).child(`${list.length} agents`))
+      .child(div().text_size(12).text_color(t.dim).child(agentCount(list.length)))
       .when(Boolean(on.configError), (el) => el.child(div().id("drawer-config").flex_1().min_w(0).truncate().text_size(11).text_color(t.ansi3)
         .tooltip(on.configError).child(on.configError))),
   );
@@ -74,7 +74,7 @@ export function drawerView(t, list, now, place, on) {
           .child(div().flex_none().px(3).rounded(3).bg(tile).text_color(t.background).text_size(9).font_bold().child(label))
           .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(r.title))
           .when(on.config.card.elapsed, (el) => el.child(div().flex_none().text_color(t.dim).child(r.elapsed ?? "—"))))
-        .child(div().truncate().text_color(r.declaration?.state === "active" || r.reason === UNDECLARED ? color : t.dim)
+        .child(div().truncate().text_color(showsReason(r) ? color : t.dim)
           .child(secondLine(r))),
     )
       .border_t(1)

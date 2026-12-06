@@ -272,6 +272,29 @@ mod tests {
     }
 
     #[test]
+    fn statusless_child_agent_is_present_in_the_feed() {
+        let (mut ls, mut details) = hc_output();
+        ls["terminals"].as_array_mut().unwrap().push(json!({
+            "address": "t6", "agent": "codex", "cwd": "/repo", "state": "live", "turn": 0,
+            "parent": "t4"
+        }));
+        details.insert("t6".into(), json!({
+            "address": "t6", "cwd": "/repo", "foreground": {"argv": ["codex"], "cwd": "/repo", "name": "codex"},
+            "status": null, "status_ms": null, "title": "子 worker", "labels": {}
+        }));
+
+        let panes = parse_terminals(&ls, &details, 1_000_000);
+        std::env::set_var("AGENT_BOARD_FILE", "/nonexistent-agent-board/board.jsonl");
+        let mut model = Model::new();
+        model.refresh_panes(panes, &mut |_| None);
+        let out = build(&model, 1_000_000);
+        let child = by_address(&out, "t6");
+        assert_eq!(child["kind"], "codex");
+        assert_eq!(child["state"], "unknown");
+        assert_eq!(child["title"], "子 worker");
+    }
+
+    #[test]
     fn hc_output_and_transcripts_make_the_feed() {
         let home = temp("build");
         write_home(&home);

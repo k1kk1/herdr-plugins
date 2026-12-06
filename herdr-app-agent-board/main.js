@@ -5,9 +5,10 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, spaces, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
+import { agents, terminals, spaces, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
-import { SHOWN, summaries, parseShortstat, shortFolder } from "./spaces.js";
+import { SHOWN, summaries, initialSpaceIndex, parseShortstat, shortFolder } from "./spaces.js";
+import { agentCount, childCardLabel, childStatusSummary, detailMeta, plainMarkdown, secondLine as rowSecondLine, shortTool, timelineNewestFirst, turnReply, showsReason } from "./presentation.js";
 import { feedState, refreshFeed, reloadConfig, showBadge } from "./hub.js";
 import { detailParts, errorText } from "./config.js";
 import { drawerView } from "./drawer.js";
@@ -104,8 +105,12 @@ export default class AgentBoard extends View {
     const t = theme();
     const now = Date.now();
     const live = agents();
+    const terminalList = terminals();
     // A status change is worth a fresh feed now, not in up to two seconds.
-    const signature = live.map((a) => `${a.address}:${a.status}`).join(",");
+    const signature = [
+      ...live.map((a) => `${a.address}:${a.status}`),
+      ...terminalList.filter((a) => a.parent).map((a) => `${a.address}:${a.parent}:${typeof a.report === "object" ? JSON.stringify(a.report) : a.report ?? ""}`),
+    ].join(",");
     // So is coming back after the window was covered and polling paused.
     const loadedAt = feedState().loadedAt;
     const behind = now - loadedAt > this.poll * 2;
@@ -113,7 +118,7 @@ export default class AgentBoard extends View {
       this.signature = signature;
       if (!checking() && loadedAt) refreshFeed(cx);
     }
-    const all = rows(live, this.feed, this.error, now);
+    const all = rows(live, this.feed, this.error, now, terminalList);
     showBadge(all.filter((r) => r.group === "needs_you").length);
     if (this.drawer) {
       setAgentOrder(all.map((r) => r.address));
@@ -131,7 +136,7 @@ export default class AgentBoard extends View {
     setAgentOrder(list.map((r) => r.address));
     const spaceRows = summaries(spaceList, all, now);
     let spaceIndex = spaceRows.findIndex((s) => s.id === this.selectedSpace);
-    if (spaceIndex < 0) spaceIndex = Math.max(0, spaceRows.findIndex((s) => s.active));
+    if (spaceIndex < 0) spaceIndex = initialSpaceIndex(spaceRows);
     const space = spaceRows[spaceIndex];
     this.selectedSpace = space?.id ?? null;
     const bySpace = this.mode === "spaces";
@@ -239,10 +244,12 @@ export default class AgentBoard extends View {
   header(t, list) {
     const n = counts(list);
     const cells = ribbon(n, 40);
+    const breakdown = ORDER.filter((g) => n[g] > 0).map((g) => `${LABEL[g]} ${n[g]}`).join(" · ") || "エージェントなし";
     return h_flex().h(44).flex_none().px(16).gap(12).items_center().border_b(1).border_color(t.border).bg(t.chrome ?? t.surface)
       .child(div().text_size(14).font_semibold().text_color(t.accent).child("◆ Agent Board"))
-      .child(div().text_size(12).text_color(t.dim).child(`${list.length} agents`))
-      .child(h_flex().h(8).rounded(4).overflow_hidden().flex_none()
+      .child(div().text_size(12).text_color(t.dim).child(agentCount(list.length)))
+      .child(div().text_size(10).text_color(t.dim).child("状態別"))
+      .child(h_flex().h(8).rounded(4).overflow_hidden().flex_none().tooltip(breakdown)
         .children(ORDER.map((g, i) => cells[i] ? div().w(cells[i] * 4).h_full().bg(groupColor(t, g)) : null).filter(Boolean)))
       .child(div().flex_1())
       .children(["needs_you", "stopped", "working"].filter((g) => n[g] > 0).map((g) =>
@@ -337,7 +344,7 @@ export default class AgentBoard extends View {
   spaceCard(t, s, selected, now) {
     const color = s.group ? groupColor(t, s.group) : t.dim;
     const folder = shortFolder(s.folder, home());
-    const git = this.config.spaces.git_diff ? this.git[`${s.machine ?? ""}|${s.folder}`]?.stat : null;
+    const git = s.agents && this.config.spaces.git_diff ? this.git[`${s.machine ?? ""}|${s.folder}`]?.stat : null;
     const counts = SHOWN.filter((g) => s.counts[g] > 0);
     const sparkColor = s.stalled ? t.ansi3 : s.counts.working ? t.working ?? t.ansi2 : t.dim;
     return v_flex()
@@ -366,19 +373,19 @@ export default class AgentBoard extends View {
           .child(div().text_color(t.ansi2).child(`+${git.added}`))
           .child(div().text_color(t.ansi1).child(`−${git.removed}`))))
         // 4. Activity of every agent in it, summed, and how many have stalled.
-        .child(this.bars(s.activity, 3, 14, sparkColor, t))
-        .when(s.stalled > 0, (el) => el.child(div().flex_none().text_size(12).text_color(t.ansi3).child(`停滞 ${s.stalled}`))))
+        .when(s.agents > 0, (el) => el.child(this.bars(s.activity, 3, 14, sparkColor, t)))
+        .when(s.stalled > 0, (el) => el.child(div().flex_none().text_size(12).text_color(t.ansi3).child(`停滞 ${s.stalled}`)))
+        .when(!s.agents, (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child("エージェントなし"))))
       // 1. The counts by group, and the longest wait among those needing you.
-      .child(h_flex().pl(17).gap(10).items_center().text_size(12)
-        .when(!s.agents, (el) => el.child(div().text_color(t.dim).child("エージェントなし")))
+      .when(s.agents > 0, (el) => el.child(h_flex().pl(17).gap(10).items_center().text_size(12)
         .children(counts.map((g) => h_flex().gap(4).items_center()
           .child(div().text_color(groupColor(t, g)).font_bold().child(String(s.counts[g])))
           .child(div().text_color(t.muted).child(LABEL[g]))))
-        .when(Boolean(s.longestWait), (el) => el.child(div().text_color(groupColor(t, "needs_you")).child(`最長 ${s.longestWait} 待ち`))))
+        .when(Boolean(s.longestWait), (el) => el.child(div().text_color(groupColor(t, "needs_you")).child(`最長 ${s.longestWait} 待ち`)))))
       // 3. The last move: the newest reply in the space and when.
-      .child(h_flex().pl(17).gap(8).text_size(12).text_color(t.dim)
+      .when(s.agents > 0, (el) => el.child(h_flex().pl(17).gap(8).text_size(12).text_color(t.dim)
         .child(div().flex_none().child(s.last ? s.last.clock : "—"))
-        .child(div().flex_1().min_w(0).truncate().child(s.last ? s.last.text : "")));
+        .child(div().flex_1().min_w(0).truncate().child(s.last ? s.last.text : ""))));
   }
 
   listView(t, list, index, now) {
@@ -428,19 +435,18 @@ export default class AgentBoard extends View {
         .when(this.config.card.tokens, (el) => el.child(div().w(52).flex_none().text_right().text_size(12).text_color(t.dim).child(r.tokens_label ?? "—"))))
       .child(h_flex().pl(22).gap(8).items_center().text_size(12)
         .child(this.second(t, r).flex_1().min_w(0))
+        .when(Boolean(r.children?.length), (el) => el.child(div().flex_none().text_color(t.dim)
+          .tooltip(childStatusSummary(r.children)).child(childCardLabel(r.children))))
         .when(r.stalled_minutes != null, (el) => el.child(div().flex_none().text_color(t.ansi3).child(`停滞 ${r.stalled_minutes}m`))));
   }
 
   // The card's second line: the reason when declared, else the plan gauge.
   second(t, r) {
-    const d = r.declaration;
-    if (d && d.state === "active") return div().truncate().text_color(groupColor(t, r.group)).child(r.reason);
-    if (d && d.state === "stale") return div().truncate().text_color(t.dim).italic().child(r.reason);
-    if (r.reason === UNDECLARED) return div().truncate().text_color(groupColor(t, r.group)).child(UNDECLARED);
-    if (r.progress != null) return h_flex().gap(8).items_center().child(this.gauge(t, r.progress, 160)).child(div().text_color(t.muted).child(`${r.progress}%`));
-    // No reason and no plan: the start of the last reply.
-    const said = (r.last_reply ?? "").split("\n").map((l) => l.trim()).find(Boolean);
-    return div().truncate().text_color(t.dim).child(said ?? r.unreadable ?? "—");
+    const line = rowSecondLine(r, home());
+    if (line.kind === "reason") return div().truncate().text_color(groupColor(t, r.group)).child(line.text);
+    if (line.kind === "tool") return div().truncate().text_color(t.working ?? t.ansi2).child(line.text);
+    if (line.kind === "plan") return h_flex().gap(8).items_center().child(this.gauge(t, line.progress, 160)).child(div().text_color(t.muted).child(`${line.progress}%`));
+    return div().truncate().text_color(t.dim).child(line.text);
   }
 
   gauge(t, pct, width) {
@@ -451,7 +457,7 @@ export default class AgentBoard extends View {
   bars(counts, w, h, color, t) {
     const max = Math.max(0, ...counts);
     return h_flex().h(h).gap(1).items_end().flex_none()
-      .children(counts.map((n) => div().w(w).h(max ? Math.max(1, Math.round((n / max) * h)) : 1).bg(n ? color : t.border)));
+      .children(counts.map((n) => div().w(n ? Math.max(w, 6) : w).h(max ? Math.max(2, Math.round((n / max) * h)) : 1).bg(n ? color : t.border)));
   }
 
   box(t, title, children, border) {
@@ -474,21 +480,23 @@ export default class AgentBoard extends View {
           .child(div().text_color(color).font_bold().child(glyph(r.group)))
           .child(div().flex_none().px(4).rounded(3).bg(badge[1]).text_color(t.background).text_size(10).font_bold().child(badge[0]))
           .child(div().flex_1().min_w(0).text_size(16).font_semibold().child(r.title)))
-        .child(div().text_size(12).text_color(t.dim).child([LABEL[r.group], r.state, r.place, r.address, r.elapsed ?? "—"].filter(Boolean).join(" · ")))
+        .child(div().text_size(12).text_color(t.dim).child(detailMeta(r, LABEL[r.group])))
         .when(Boolean(r.unreadable), (el) => el.child(div().text_size(12).text_color(this.error ? t.ansi1 : t.dim).child(r.unreadable)))
         .when(Boolean(r.session?.truncated), (el) => el.child(div().text_size(12).text_color(t.dim).child("（ログが大きいため末尾だけを読んでいる）"))),
       this.reasonBox(t, r, now),
+      this.childrenBox(t, r),
       meters.length ? (wide ? h_flex().gap(10).items_start() : v_flex().gap(10)).children(meters.map((m) => m.flex_1().min_w(0))) : null,
       // Without a plan there is nothing to show progress against: no box.
       show.plan && r.plan.length ? this.planBox(t, r) : null,
       show.turns ? this.turnsBox(t, r) : null,
       show.timeline ? this.timelineBox(t, r) : null,
-      show.last_reply ? this.box(t, "最終返信", [div().whitespace_normal().text_size(12.5).child(r.last_reply ?? "—")]) : null,
+      show.last_reply ? this.box(t, "最終返信", [div().whitespace_normal().text_size(12.5).child(plainMarkdown(r.last_reply ?? "—"))]) : null,
     ];
     return v_flex().id("detail").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.detail).p(14).gap(10).children(sections.filter(Boolean));
   }
 
   reasonBox(t, r) {
+    if (!showsReason(r)) return null;
     const d = r.declaration;
     if (!d && r.reason === UNDECLARED) return this.box(t, "理由", [div().text_color(groupColor(t, r.group)).child(`${UNDECLARED}  herdr-core では blocked`)]);
     if (!d) return this.box(t, "理由", [div().text_color(t.dim).child("—")]);
@@ -508,12 +516,12 @@ export default class AgentBoard extends View {
   usageBox(t, r) {
     const u = r.usage;
     if (!u) return this.box(t, "使用量", [div().text_color(t.dim).child("—")]);
-    const parts = [["in", u.input, t.ansi4], ["out", u.output, t.ansi2], ["cache read", u.cache_read, t.ansi6], ["cache write", u.cache_write, t.ansi5]];
+    const parts = [["入力", u.input, t.ansi4], ["出力", u.output, t.ansi2], ["cache read", u.cache_read, t.ansi6], ["cache write", u.cache_write, t.ansi5]];
     const sum = parts.reduce((a, p) => a + p[1], 0);
     return this.box(t, "使用量", [
       h_flex().h(10).w_full().rounded(3).overflow_hidden().bg(t.border)
         .children(parts.filter((p) => p[1] > 0).map((p) => div().h_full().w(`${(p[1] / sum) * 100}%`).flex_none().bg(p[2]))),
-      div().font_semibold().child(`合計 ${tokens(u.total)}`),
+      div().font_semibold().child(`合計 ${tokens(sum)}（cache 含む）`),
       h_flex().gap(12).flex_wrap().text_size(12).children(parts.map((p) =>
         h_flex().gap(4).items_center().child(div().size(8).rounded(2).bg(p[2])).child(div().text_color(t.muted).child(`${p[0]} ${tokens(p[1])}`)))),
     ]);
@@ -549,7 +557,7 @@ export default class AgentBoard extends View {
           .child(div().w(14).flex_none().text_color(last ? t.accent : t.dim).child(last ? "◉" : "●"))
           .child(div().flex_none().text_color(t.muted).child(`#${turn.index} ${turn.clock}`))
           .child(div().flex_1().min_w(0).truncate().child(turn.prompt || "（プロンプトなし）")))
-        .child(h_flex().pl(20).text_color(t.dim).child(div().flex_1().min_w(0).truncate().child(`→ ${turn.reply ?? "—"}`)));
+        .child(h_flex().pl(20).text_color(t.dim).child(div().flex_1().min_w(0).truncate().child(`→ ${turnReply(turn)}`)));
     });
     if (r.turns.skipped) rail.unshift(div().text_size(12).text_color(t.dim).child(`…前の ${r.turns.skipped} ターン`));
     return this.box(t, `ターン ${r.turns.count}`, rail);
@@ -560,13 +568,22 @@ export default class AgentBoard extends View {
     const look = {
       turn: ["▸", t.ansi6], tool: ["·", t.dim], plan: ["◆", t.ansi2], reply: ["✉", t.ansi6], done: ["✓", t.ansi2], compact: ["↻", t.ansi5],
     };
-    return this.box(t, "Timeline", r.timeline.map((e) => {
+    return this.box(t, "Timeline", timelineNewestFirst(r.timeline).map((e) => {
       const [mark, c] = look[e.kind] ?? ["·", t.dim];
+      const text = e.kind === "tool" ? shortTool(e.text, home()) : e.text;
       return h_flex().gap(6).text_size(12)
         .child(div().w(84).flex_none().text_color(t.dim).child(e.clock))
         .child(div().w(12).flex_none().text_color(c).child(mark))
         .child(div().w(56).flex_none().text_color(c).child(e.kind))
-        .child(div().flex_1().min_w(0).truncate().child(e.text));
+        .child(div().flex_1().min_w(0).truncate().child(text));
     }));
+  }
+
+  childrenBox(t, r) {
+    if (!r.children?.length) return null;
+    return this.box(t, `子エージェント ${r.children.length}`, r.children.map((child) =>
+      h_flex().gap(8).text_size(12.5).items_center()
+        .child(div().flex_1().min_w(0).truncate().child(child.title))
+        .child(div().flex_none().text_color(groupColor(t, child.group)).child(child.state === "unknown" ? "状態報告待ち" : LABEL[child.group] ?? child.state))));
   }
 }

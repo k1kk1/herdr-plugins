@@ -90,6 +90,8 @@ herdr-agent-board feed --pretty   # 整形して出す
 | `timeline` | object[] | 最新 80 件。`at`・`clock`・`kind`（`turn` `tool` `plan` `compact` `reply` `done`）・`text` |
 | `last_reply` | string \| null | 最終返信の全文（20,000 字まで） |
 
+Codex の `<task-notification>` と `<hc>…</hc>` などシステムの通知はユーザー入力として扱わず、ターン・Timeline に含めません。通知判定を変えたときは feed-cache のバージョンを上げ、既存セッションを再読込します。
+
 ### `declaration`
 
 | フィールド | 内容 |
