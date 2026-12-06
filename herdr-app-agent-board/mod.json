@@ -1,8 +1,26 @@
 {
   "place": "none",
   "title": "Agent Board",
+  "focusable": true,
   "overlay": { "kind": "dialog", "width": 0.84, "height": 0.88 },
   "palette": [
-    { "title": "Agent Board", "command": "mod.open", "args": { "name": "agent-board" }, "words": "agents board needs you status" }
+    {
+      "title": "Agent Board（ポップアップ）",
+      "command": "mod.open",
+      "args": { "name": "agent-board" },
+      "words": "agent board popup dialog overlay agents needs you status ポップアップ"
+    },
+    {
+      "title": "Agent Board（右に分割 Pane）",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "agent-board" },
+      "words": "agent board pane split right sidebar agents needs you status 分割 ペイン"
+    },
+    {
+      "title": "Agent Board（下に分割 Pane）",
+      "command": "pane.split",
+      "args": { "direction": "down", "mod": "agent-board" },
+      "words": "agent board pane split down bottom agents needs you status 分割 ペイン"
+    }
   ]
 }

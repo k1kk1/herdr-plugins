@@ -1,6 +1,8 @@
 # Agent Board（Herdr App Mod）
 
-Herdr App の全 Agent を 1 つのボードに並べ、状態・見出し・進捗・最終返信をまとめて見るための Mod です。選んだ Agent で `Enter` を押すかカードをクリックすると、その Agent へフォーカスが移ってボードが閉じます。
+Herdr App の全 Agent を 1 つのボードに並べ、状態・見出し・進捗・最終返信をまとめて見るための Mod です。**ポップアップ（オーバーレイ）** として一時的に開く使い方と、**分割 Pane** としてターミナルの隣に常駐させる使い方の両方に対応しています。
+
+選んだ Agent で `Enter` を押すかカードをクリックするとその Agent へフォーカスが移り、ポップアップ時はボードが閉じ、分割 Pane 時はボードを開いたまま参照できます。
 
 Herdr TUI 版（`../herdr-agent-board`）と同じ見た目・同じ分類で、データは標準データの機械的な投影です。読み取り専用で、外に作用するのはフォーカス移動だけです。ネットワーク（`fetch` を含む）も LLM も使いません。
 
@@ -30,43 +32,92 @@ Mod は `herdr-agent-board` を次の順に探し、最初に動いたものを�
 
 ## 開き方
 
-- コマンドパレットの **Agent Board**（`mod.json` の `palette`）
-- `herdr-app do mod.open --name agent-board`（もう一度で閉じる）
+用途に応じて **ポップアップ** と **分割 Pane** のどちらかを選べます。どちらもコマンドパレット（`Cmd+Shift+P` / `Ctrl+Shift+P`）または `herdr-app do` / `keys.json` から開けます。
+
+### 1. ポップアップ（オーバーレイ）で開く
+
+今の作業を一時的に覆って一覧し、Agent を選ぶと自動で閉じて端末へ戻ります。
+
+- コマンドパレット: **Agent Board（ポップアップ）**
+- コマンド: `herdr-app do mod.open --name agent-board`（もう一度実行で閉じる）
+- ポップアップ右上の `Pane` ボタンから、同じ表示のまま右の分割 Pane へ切り替えられます
+
+dialog の大きさはウィンドウの 84%×88% です（`mod.json` の `overlay`）。右端の引き出しの peek は 52px なので、横幅 650px 以上なら左右の余白（幅の 8%）が peek 以上になり、重なりません。650px 未満では一覧と詳細を切り替えて使います。
+
+### 2. 分割 Pane として開く（常駐表示）
+
+ターミナルの横または下に並べて常駐させ、一覧やツリーを見ながら何度も行き来したいときに使います。Agent へフォーカスを移しても Pane 自体は開いたまま残ります。
+
+- コマンドパレット:
+  - **Agent Board（右に分割 Pane）**
+  - **Agent Board（下に分割 Pane）**
+- コマンド:
+  - 右に分割: `herdr-app do pane.split '{"direction":"right","mod":"agent-board"}'`
+  - 下に分割: `herdr-app do pane.split '{"direction":"down","mod":"agent-board"}'`
+  - 初期表示の指定（省略可）: `herdr-app do pane.split '{"direction":"right","mod":"agent-board","props":{"view":"tree"}}'`（`"spaces"` / `"tree"`）
+
+### 3. その他の開き方・表示切替
+
 - タブとして: `tab.new {mod: "agent-board", props: {select: "t3", view: "spaces"}}`。`select` は最初に選ぶ Agent のアドレス、`view: "spaces"` または `view: "tree"` は表示モードの指定（どちらも省略可）
-- 開いているボードの表示の切り替え: `herdr-app do agent-board.spaces`・`agent-board.agents`・`agent-board.tree`・`agent-board.toggle`（keys.json の割り当てにも使える）
+- 開いているボードの表示の切り替え: `herdr-app do agent-board.spaces`・`agent-board.agents`・`agent-board.tree`・`agent-board.toggle`（`keys.json` の割り当てにも使える）
 
-開いたときはエージェント表示です。
+開いたときは `props.view` を省略するとエージェント表示です。
 
-dialog の大きさはウィンドウの 84%×88% です（`mod.json` の `overlay`）。右端の引き出しの peek は 52px なので、横幅 650px 以上なら左右の余白（幅の 8%）が peek 以上になり、重なりません。650px 未満ではボードも 550px 未満になるため、一覧と詳細を切り替えて使います。
+### キー割り当ての例（`keys.json`）
 
-### キー割り当ての例
+`~/.config/herdr-app/keys.json` の `global` に足すと、ポップアップと分割 Pane を別々のショートカットで開けます。コマンドの第 1 引数だけなら `"mod.open:agent-board"` の文字列形式、複数引数を渡す `pane.split` は `{"command": "...", "args": {...}}` のオブジェクト形式を使います。
 
-`~/.config/herdr-app/keys.json` の `global` に足します。
+#### macOS の例（Herdr 既定キーと衝突しない組み合わせ）
+
+Herdr の既定では `cmd-b`（サイドバー切替）、`cmd-d` / `cmd-shift-d`（端末分割）、`cmd-shift-w`（Pane 閉じる）、`cmd-alt-←/→/↑/↓`（Pane 移動）が使われています。また plain の `ctrl+<文字>` や素の `alt(Option)+<文字/数字>` はシェル操作や文字入力とぶつかるため避け、未使用の修飾組み合わせを使います。
 
 ```json
 {
   "global": {
-    "cmd-shift-b": "mod.open:agent-board"
+    "cmd-shift-b": "mod.open:agent-board",
+    "cmd-alt-b": { "command": "pane.split", "args": { "direction": "right", "mod": "agent-board" } },
+    "cmd-alt-shift-b": { "command": "pane.split", "args": { "direction": "down", "mod": "agent-board" } }
   }
 }
 ```
 
-keys.json は一度でも編集すると以後の既定の追加が自動では入らなくなります（Herdr App の仕様）。使っていないキーを選んでください。
+#### Linux / Windows の例
+
+Linux / Windows の既定では `ctrl-shift-b` がサイドバー開閉に使われ、`ctrl-alt-*` は Windows の AltGr 入力と競合するほか、plain の `ctrl+<文字>` もシェルに奪われるため、未使用の `ctrl-shift-a` / `ctrl-shift-y` などを使います。
+
+```json
+{
+  "global": {
+    "ctrl-shift-a": "mod.open:agent-board",
+    "ctrl-shift-y": { "command": "pane.split", "args": { "direction": "right", "mod": "agent-board" } }
+  }
+}
+```
+
+> **注意**: 実際に割り当てる前に、`app.help`（`Cmd+/` または `Ctrl+Shift+/`）や `~/.config/herdr-app/keys.json` で既に同じキーを使っていないか確認してください。また Herdr App の仕様上、`keys.json` を一度でも編集すると以後の既定ショートカットの自動追加は入らなくなります。
 
 ## 画面と操作
 
-ヘッダーに全 Agent のグループ別の比率（色の帯。カーソルを当てると件数）と NEEDS YOU・STOPPED・WORKING の件数札、左にグループごとの 2 行カード、右に選んだ Agent の詳細を出します。カードは左の色線・状態アイコン・CL/CX 札・見出し・直近 10 分の活動・経過・トークン量、2 行目に NEEDS YOU・STOPPED・WAITING の理由、WORKING 中なら直近のツール、計画ゲージ（計画があるときだけ）、最終返信の冒頭の順に出します。Codex code mode の `exec` 内にある shell コマンドやパッチ対象は `Bash: …`・`Edit: …` と要約します。承認待ちの子は「承認待ち」と表示し、子を含めた NEEDS YOU 件数を引き出しにも出します。前ターンの宣言は WORKING・DONE・IDLE に出しません。子がいる親にはカードと詳細に子の件数・状態を出します。作業中に 10 分以上動きがなければ `停滞 Nm` です。詳細は必要な状態の理由・使用量と活動 30 分・子エージェント・計画・ターン・新しい順の Timeline・最終返信を枠で区切って並べます。親の `<hc from="t1q">…</hc>` 指示は `t1q より: …` と表示します。自動通知はターンや Timeline に入れません。最終返信は Markdown の記号を外して表示します。計画の枠は計画があるときだけ出します。幅が 900px 未満なら一覧だけを出し、`Tab` で詳細に切り替えます。
+ヘッダーに全 Agent のグループ別の比率（色の帯。カーソルを当てると件数）と NEEDS YOU・STOPPED・WORKING の件数札、左にグループごとの 2 行カード、右に選んだ Agent の詳細を出します。カードは左の色線・状態アイコン・CL/CX 札・見出し・直近 10 分の活動・経過・トークン量、2 行目に NEEDS YOU・STOPPED・WAITING の理由、WORKING 中なら直近のツール、計画ゲージ（計画があるときだけ）、最終返信の冒頭の順に出します。Codex code mode の `exec` 内にある shell コマンドやパッチ対象は `Bash: …`・`Edit: …` と要約します。承認待ちの子は「承認待ち」と表示し、子を含めた NEEDS YOU 件数を引き出しにも出します。前ターンの宣言は WORKING・DONE・IDLE に出しません。子がいる親にはカードと詳細に子の件数・状態を出します。作業中に 10 分以上動きがなければ `停滞 Nm` です。詳細は必要な状態の理由・使用量と活動 30 分・子エージェント・計画・ターン・新しい順の Timeline・最終返信を枠で区切って並べます。親の `<hc from="t1q">…</hc>` 指示は `t1q より: …` と表示します。自動通知はターンや Timeline に入れません。最終返信は Markdown の記号を外して表示します。計画の枠は計画があるときだけ出します。
 
-| キー | 動作 |
-|---|---|
-| `↑` `↓` / `j` `k` | 選択を移動 |
-| `Enter`・クリック | `agent.focus {terminal}` で移動してボードを閉じる |
-| `Tab` / `→` | 詳細を開く（狭い画面） |
-| `v` | エージェント → スペース → ツリーの順で表示を切り替える（スペースで絞り込み中は `Esc` でスペース表示へ戻る） |
-| `Esc` | 閉じる（狭い画面の詳細では一覧へ戻る） |
-| `q` | 閉じる |
-| `PgUp` `PgDn` / `J` `K` | 詳細を枠ごとに送る |
-| `r` | 今すぐ再読込 |
+### 分割 Pane・狭い幅への対応とフォーカス移動
+
+- **幅 900px 未満**: 一覧と詳細を 1 カラムで切り替えます。モードバーや各行の「`詳細`」ボタン（または `Tab` / `→`）で詳細へ入り、詳細上部の「`← 一覧`」（または `Esc` / `←`）で一覧に戻り、「`フォーカス`」で選択中の Agent へ移ります
+- **狭幅での自動省略**: 幅が狭くなる（700px / 560px / 440px / 360px 未満）と、ヘッダーの帯やラベル・カードのトークン/スパークライン・ツリーの子状態やアドレス・スペースカードの差分表示・詳細のメーター横並びなどを順に畳み、見出し・状態・経過・操作ボタンが崩れないようにします
+- **Pane 間のフォーカス移動**: `mod.json` で `"focusable": true` を有効にしているため、Herdr の `pane.go`（既定 `Cmd+Alt+←/→/↑/↓`）でターミナルと Agent Board Pane のあいだを行き来でき、上のオーバーレイが閉じたあとも自動でキーボードフォーカスが戻ります。ボード内で修飾キー付きのショートカット（`Cmd+Alt+←`、`Cmd+Shift+W` など）を押したときは Herdr 側へ素通しします
+- **閉じる / 離れる操作**: 分割 Pane で `Esc` を押すと、まず詳細→一覧／スペース絞込解除と戻り、最上位では同じタブの元のターミナル Pane へフォーカスを戻します（Pane 自体は閉じません）。Pane を閉じたいときは `q`、ヘッダー右上の `×`、または Herdr の `pane.close`（`Cmd+Shift+W`）を使います
+
+| キー | ポップアップ | 分割 Pane |
+|---|---|---|
+| `↑` `↓` / `j` `k` | 選択を移動 | 選択を移動 |
+| `Enter`・クリック | `agent.focus {terminal}` で移動して閉じる | `agent.focus {terminal}` で移動（Pane は開いたまま） |
+| `Tab` / `→` / `詳細` ボタン | 詳細を開く（幅 900px 未満） | 詳細を開く（幅 900px 未満） |
+| `←` / `← 一覧` ボタン | 詳細から一覧へ戻る | 詳細から一覧へ戻る |
+| `v` | エージェント → スペース → ツリーの順で表示切替 | 同左 |
+| `Esc` | 詳細→一覧 / 絞込解除→スペース / 最上位で閉じる | 詳細→一覧 / 絞込解除→スペース / 最上位で元の端末 Pane へフォーカスを戻す |
+| `q` / 右上 `×` | ポップアップを閉じる | 分割 Pane を閉じる（`pane.close`） |
+| `PgUp` `PgDn` / `J` `K` | 詳細を枠ごとに送る | 詳細を枠ごとに送る |
+| `r` | 今すぐ再読込 | 今すぐ再読込 |
 
 一覧の並びは `setAgentOrder` で Herdr に渡すので、`agent.next`・`agent.prev` もボードの順になります。
 
@@ -88,9 +139,10 @@ keys.json は一度でも編集すると以後の既定の追加が自動では�
 |---|---|
 | `↑` `↓` / `j` `k` | 選択を移動 |
 | `Enter`・クリック | そのスペースの Agent だけに絞ったエージェント表示へ（`Esc` で絞り込みを解いてスペース表示へ戻る） |
-| `s` | そのスペースを Herdr App で表示して閉じる（`space.select {id}`） |
+| `s` | そのスペースを Herdr App で表示（`space.select {id}`）。ポップアップでは閉じ、分割 Pane では開いたまま |
 | `v` | ツリー表示へ |
-| `Esc` / `q` | 閉じる |
+| `Esc` | ポップアップでは閉じる / 分割 Pane では元の端末 Pane へフォーカスを戻す |
+| `q` | 閉じる（ポップアップ／分割 Pane のどちらも） |
 
 ### ツリー表示
 
