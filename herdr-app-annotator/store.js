@@ -307,6 +307,14 @@ export function reconcilePendingEdits(base, current, incoming, { deletedIds = []
   };
 }
 
+// A concurrent edit or newly added annotation makes a requested deletion ambiguous.
+export function hasAmbiguousDeletion(base, remote, { deletedIds = [], cleared = false } = {}) {
+  const before = new Map((base?.annotations ?? []).map(a => [a.id, a]));
+  return (remote?.annotations ?? []).some(a =>
+    (cleared || deletedIds.includes(a.id)) &&
+    (!before.has(a.id) || JSON.stringify(before.get(a.id)) !== JSON.stringify(a)));
+}
+
 function createLocalStorageDriver({ repoRoot = "", storage } = {}) {
   const backing = storage === undefined ? resolveNativeLocalStorage() : storage;
   const key = storageKeyForRepo(repoRoot);
@@ -392,6 +400,8 @@ export function createUnifiedAnnotationStore({
   let lastRaw = null;
   let lastFallbackRaw = null;
   let writeChain = Promise.resolve();
+  let lastState = parseStorePayload(null, repoRoot);
+  let fallbackConflict = false;
 
   return {
     filePath,
@@ -423,18 +433,33 @@ export function createUnifiedAnnotationStore({
         const fb = fallbackDriver.load();
         lastFallbackRaw = fallbackDriver.raw();
         if (lastFallbackRaw !== null) {
-          return {
-            ...fb,
-            warning: fileReadError
-              ? `ファイル読込に失敗したため localStorage から復元しました: ${fileReadError}`
-              : fb.warning,
-            source: "fallback",
-            filePath,
-          };
+          if (filePayload && (filePayload.warning || fb.warning)) {
+            fallbackConflict = true;
+            lastState = filePayload.warning ? fb : filePayload;
+            return { ...lastState, source: "fallback", filePath,
+              warning: "ファイルまたは退避データが破損しています。両方を保護するため保存を停止しました" };
+          }
+          if (filePayload) {
+            const fileById = new Map(filePayload.annotations.map(a => [a.id, a]));
+            fallbackConflict = fb.annotations.some(a => fileById.has(a.id) &&
+              JSON.stringify(fileById.get(a.id)) !== JSON.stringify(a)) ||
+              Boolean(filePayload.summary && fb.summary && filePayload.summary !== fb.summary);
+            lastState = mergeStoreStates(filePayload, fb);
+            if (!lastState.summary) lastState.summary = filePayload.summary;
+            return { ...lastState, source: "fallback", filePath,
+              warning: fallbackConflict
+                ? "ファイルと退避データに競合があります。両方を保護するため保存を停止しました"
+                : "ファイルと退避データを統合しました。削除の競合を確認してください" };
+          }
+          lastState = fb;
+          return { ...fb, warning: fileReadError
+            ? `ファイル読込に失敗したため localStorage から復元しました: ${fileReadError}` : fb.warning,
+            source: "fallback", filePath };
         }
       }
 
-      if (filePayload) return filePayload;
+      if (filePayload) { lastState = filePayload; return filePayload; }
+
       if (fileReadError) {
         return {
           ...empty,
@@ -445,6 +470,7 @@ export function createUnifiedAnnotationStore({
     },
 
     async save(state, options = {}) {
+      const enqueueBase = lastState;
       const task = async () => {
         const normalized = {
           summary: typeof state?.summary === "string" ? state.summary : "",
@@ -459,9 +485,16 @@ export function createUnifiedAnnotationStore({
         if (fallbackDriver && fallbackDriver.raw() !== lastFallbackRaw) {
           return { ok: false, persistedTo: "none", error: "別の画面で退避データが変更されました。再読込してください" };
         }
-        const prior = parseStorePayload(lastRaw, repoRoot);
+        if (fallbackConflict) return { ok: false, persistedTo: "none", error: "ファイルと退避データの競合を解消してください" };
+        const prior = lastState;
         if (reservationConflict(prior)) return { ok: false, persistedTo: "none", error: "別の送信が既に記録されています" };
-        // Preserve newer ledger entries even when a queued UI save has an older snapshot.
+        // Rebase queued snapshots on successful earlier writes, keeping their unseen entries.
+        if (hasAmbiguousDeletion(enqueueBase, prior, options)) {
+          return { ok: false, persistedTo: "none", error: "同時変更と削除が競合しました。注釈を確認してください" };
+        }
+        const rebased = reconcilePendingEdits(enqueueBase, normalized, prior, options);
+        normalized.annotations = rebased.annotations;
+        normalized.summary = rebased.summary;
         normalized.deliveryLedger = mergeStoreStates(prior, normalized).deliveryLedger;
         const serialized = serializeStorePayload({ repoRoot, ...normalized });
         if (serialized.tooLarge) {
@@ -479,6 +512,7 @@ export function createUnifiedAnnotationStore({
           try {
             await writeTextFile(filePath, serialized.json, lastRaw);
             lastRaw = serialized.json;
+            lastState = normalized;
             fallbackDriver?.clearIfUnchanged(lastFallbackRaw);
             lastFallbackRaw = null;
             return {
@@ -497,6 +531,9 @@ export function createUnifiedAnnotationStore({
                 if (remoteState.warning || reservationConflict(remoteState)) {
                   return { ok: false, persistedTo: "none", error: remoteState.warning || "別の送信が既に記録されています" };
                 }
+                if (hasAmbiguousDeletion(enqueueBase, remoteState, options)) {
+                  return { ok: false, persistedTo: "none", error: "同時変更と削除が競合しました。注釈を確認してください" };
+                }
                 const merged = mergeStoreStates(remoteState, normalized, options);
                 const mergedSerialized = serializeStorePayload({ repoRoot, ...merged });
                 if (mergedSerialized.tooLarge) {
@@ -510,6 +547,7 @@ export function createUnifiedAnnotationStore({
                 }
                 await writeTextFile(filePath, mergedSerialized.json, latestRaw);
                 lastRaw = mergedSerialized.json;
+                lastState = merged;
                 fallbackDriver?.clearIfUnchanged(lastFallbackRaw);
                 lastFallbackRaw = null;
                 return {
@@ -529,6 +567,7 @@ export function createUnifiedAnnotationStore({
             const fbRes = fallbackDriver.save(normalized);
             if (fbRes.ok) {
               lastFallbackRaw = fallbackDriver.raw();
+              lastState = normalized;
               await fallbackDriver.flush().catch(() => {});
               return {
                 ok: true,
@@ -553,6 +592,7 @@ export function createUnifiedAnnotationStore({
           const fbRes = fallbackDriver.save(normalized);
           if (fbRes.ok) {
             lastFallbackRaw = fallbackDriver.raw();
+            lastState = normalized;
             await fallbackDriver.flush().catch(() => {});
             return {
               ok: true,

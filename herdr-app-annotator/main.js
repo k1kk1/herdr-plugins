@@ -213,6 +213,8 @@ export default class HerdrAnnotator extends View {
     this.storeSource = "empty";
     this.storeReady = false;
     this.pendingStoreSave = false;
+    this.storeSavesInFlight = 0;
+    this.storeSaveFailed = false;
     this.pendingStoreOptions = { deletedIds: [], cleared: false };
     this.storeLoadBase = { annotations: [], summary: "" };
     this.storeWarning = null;
@@ -534,9 +536,14 @@ export default class HerdrAnnotator extends View {
       deliveryLedger: this.deliveryController.getLedger(),
       prefs: this.currentPrefs(),
     };
+    this.storeSavesInFlight += 1;
     cx.spawn(async (cx) => {
-      const res = await store.save(snapshot, options);
+      let res;
+      try { res = await store.save(snapshot, options); }
+      catch (error) { res = { ok: false, error: String(error?.message ?? error) }; }
+      this.storeSavesInFlight -= 1;
       if (this.store !== store) return;
+      this.storeSaveFailed = !res.ok;
       if (res.mergedState) {
         const current = { annotations: this.annotations, summary: this.summary };
         const reconciled = reconcilePendingEdits(snapshot, current, res.mergedState);
@@ -678,7 +685,7 @@ export default class HerdrAnnotator extends View {
     if (switching) {
       const locationChanged = this.context && this.context.locKey !== locKey;
       // Do not abandon edits waiting for the original repository to finish loading.
-      if (shouldDeferLocationChange(this.context?.locKey, locKey, this.pendingStoreSave, this.storeReady)) return;
+      if (shouldDeferLocationChange(this.context?.locKey, locKey, this.pendingStoreSave, this.storeReady, this.storeSavesInFlight, this.storeSaveFailed, this.delivering)) return;
       if (locationChanged) {
         this.store = null;
         this.storeRepoRoot = null;

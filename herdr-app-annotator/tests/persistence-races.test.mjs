@@ -20,12 +20,13 @@ test('fallback survives a stale file and a later empty fallback is also restored
   fail = true;
   assert.equal((await one.save({ annotations: [ann('new')] })).persistedTo, 'fallback');
   const two = createUnifiedAnnotationStore(args); const loaded = await two.load();
-  assert.equal(loaded.source, 'fallback'); assert.deepEqual(loaded.annotations.map(x => x.id), ['new']);
+  assert.equal(loaded.source, 'fallback'); assert.deepEqual(loaded.annotations.map(x => x.id), ['new', 'old']);
   fail = false; assert.equal((await two.save(loaded)).persistedTo, 'file');
   assert.equal((await createUnifiedAnnotationStore(args).load()).source, 'file');
   fail = true; await two.save({ annotations: [], summary: '' });
   const empty = await createUnifiedAnnotationStore(args).load();
-  assert.equal(empty.source, 'fallback'); assert.deepEqual(empty.annotations, []);
+  assert.equal(empty.source, 'fallback'); assert.deepEqual(empty.annotations.map(x => x.id), ['new', 'old']);
+  assert.match(empty.warning, /削除の競合/);
 });
 
 test('edits made while loading are applied to loaded annotations', () => {
@@ -82,4 +83,57 @@ test('changing location waits for pending load edits, changing scope does not', 
   assert.equal(shouldDeferLocationChange('repo A', 'repo A', true, false), false);
   assert.equal(shouldDeferLocationChange('repo A', 'repo B', true, true), false);
   assert.equal(shouldDeferLocationChange('repo A', 'repo B', false, false), false);
+});
+
+
+test('fallback and newer file are preserved together; conflicting same-ID edits block saves', async () => {
+  let raw = null, fail = false;
+  const storage = memoryStorage();
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: storage, readTextFile: async () => raw,
+    writeTextFile: async (_p, next, expected) => { if (fail || raw !== expected) throw Error('CAS'); raw = next; } };
+  const a = createUnifiedAnnotationStore(args); await a.load();
+  fail = true; await a.save({ annotations: [ann('fallback')] }); fail = false;
+  const b = createUnifiedAnnotationStore({ ...args, fallbackStorage: null }); await b.load();
+  await b.save({ annotations: [ann('file')] });
+  const c = createUnifiedAnnotationStore(args); const loaded = await c.load();
+  assert.deepEqual(loaded.annotations.map(x => x.id), ['fallback', 'file']);
+  assert.equal((await c.save(loaded)).ok, true);
+  assert.deepEqual((await createUnifiedAnnotationStore(args).load()).annotations.map(x => x.id), ['fallback', 'file']);
+  fail = true; await c.save({ annotations: [ann('file', 'fallback version')] }); fail = false;
+  const d = createUnifiedAnnotationStore(args); const conflicting = await d.load();
+  assert.match(conflicting.warning, /競合/);
+  assert.equal((await d.save(conflicting)).ok, false);
+  assert.ok(storage.getItem(d.fallbackKey));
+});
+
+test('queued old snapshot cannot remove annotations merged during CAS', async () => {
+  let raw = null, release, reached, pause = false;
+  const gate = new Promise(r => { release = r; }), waiting = new Promise(r => { reached = r; });
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: null, readTextFile: async () => raw,
+    writeTextFile: async (_p, next, expected) => { if (pause) { pause = false; reached(); await gate; } if (raw !== expected) throw Error('CAS'); raw = next; } };
+  const a = createUnifiedAnnotationStore(args), b = createUnifiedAnnotationStore(args); await a.load(); await b.load();
+  pause = true; const first = a.save({ annotations: [ann('first')] }); await waiting;
+  const queued = a.save({ annotations: [ann('first')], prefs: { diffMode: 'split' } });
+  await b.save({ annotations: [ann('remote')] }); release();
+  assert.ok((await first).mergedState); assert.equal((await queued).ok, true);
+  assert.deepEqual((await createUnifiedAnnotationStore(args).load()).annotations.map(x => x.id), ['first', 'remote']);
+});
+
+test('concurrent modified annotation cannot be deleted by a stale clear', async () => {
+  let raw = null;
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: null, readTextFile: async () => raw,
+    writeTextFile: async (_p, next, expected) => { if (raw !== expected) throw Error('CAS'); raw = next; } };
+  const a = createUnifiedAnnotationStore(args); await a.load(); await a.save({ annotations: [ann('a')] });
+  const b = createUnifiedAnnotationStore(args); await b.load();
+  await b.save({ annotations: [ann('a', 'changed')] });
+  const result = await a.save({ annotations: [] }, { cleared: true, deletedIds: ['a'] });
+  assert.equal(result.ok, false); assert.match(result.error, /競合/);
+  assert.equal((await createUnifiedAnnotationStore(args).load()).annotations[0].body, 'changed');
+});
+
+test('location change waits for saves and for failed saves to be resolved', () => {
+  assert.equal(shouldDeferLocationChange('a', 'b', false, true, 1), true);
+  assert.equal(shouldDeferLocationChange('a', 'b', false, true, 0, true), true);
+  assert.equal(shouldDeferLocationChange('a', 'b', false, true, 0, false, true), true);
+  assert.equal(shouldDeferLocationChange('a', 'b', false, true, 0, false), false);
 });
