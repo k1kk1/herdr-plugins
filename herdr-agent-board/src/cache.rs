@@ -25,7 +25,7 @@ use crate::transcript::Session;
 
 /// Bumped whenever a cached shape or its meaning changes; older caches are
 /// then ignored and rebuilt.
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 /// Session files nobody read for this long are removed.
 const KEEP: Duration = Duration::from_secs(14 * 86_400);
 

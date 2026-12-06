@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { rows } from "../model.js";
 import { summaries } from "../spaces.js";
+import { secondLine } from "../presentation.js";
 
 const parent = {
   address: "t1", status: "working", app: "codex", title: "親", space: "s1", space_name: "active",
@@ -31,6 +32,8 @@ test("a child omitted from agents() uses the terminal report and feed state", ()
   const child = list.find((row) => row.address === "t2");
   assert.equal(child.group, "needs_you");
   assert.equal(child.state, "blocked");
+  assert.equal(child.reason, "承認待ち");
+  assert.deepEqual(secondLine(child), { kind: "reason", text: "承認待ち" });
   assert.equal(child.live.parent, "t1");
   assert.deepEqual(list.find((row) => row.address === "t1").children, [
     { address: "t2", title: "子 worker", group: "needs_you", state: "blocked" },

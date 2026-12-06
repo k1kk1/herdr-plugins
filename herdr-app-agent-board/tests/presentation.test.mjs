@@ -5,6 +5,7 @@ import {
   childCardLabel,
   detailMeta,
   latestTool,
+  needsYouCount,
   plainMarkdown,
   secondLine,
   shortTool,
@@ -16,6 +17,14 @@ import {
 test("only attention and waiting groups display a reason", () => {
   for (const group of ["needs_you", "stopped", "waiting_on_others"]) assert.equal(showsReason({ group }), true);
   for (const group of ["working", "done", "idle", "other"]) assert.equal(showsReason({ group }), false);
+});
+
+test("the drawer NEEDS count includes blocked child rows", () => {
+  assert.equal(needsYouCount([
+    { address: "t1q", group: "working" },
+    { address: "t1s", parent: "t1q", group: "needs_you" },
+  ]), 1);
+  assert.equal(needsYouCount([]), 0);
 });
 
 test("working cards use the latest tool instead of a stale declaration", () => {

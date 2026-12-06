@@ -10,7 +10,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { home } from "herdr";
 import { LABEL, groupColor, glyph } from "./model.js";
-import { agentCount, childCardLabel, secondLine as lineForRow, showsReason } from "./presentation.js";
+import { agentCount, childCardLabel, needsYouCount, secondLine as lineForRow, showsReason } from "./presentation.js";
 
 /** The px the layout's `peek` shows: the edge column. */
 export const PEEK = 52;
@@ -38,7 +38,7 @@ export function drawerView(t, list, now, place, on) {
   // drawer.show off: draw nothing (the layout's frame stays; see README).
   if (!on.config.drawer.show) return div().id("drawer-off");
   const vertical = place?.vertical ?? true;
-  const needsYou = list.filter((r) => r.group === "needs_you").length;
+  const needsYou = needsYouCount(list);
   if (!vertical) return strip(t, list, needsYou, on);
   // The peek shows the side next to the edge: on the right edge the edge
   // column is on the right of each row (mirrored).

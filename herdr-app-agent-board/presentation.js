@@ -6,6 +6,10 @@ export function showsReason(row) {
   return REASON_GROUPS.includes(row?.group);
 }
 
+export function needsYouCount(rows) {
+  return (rows ?? []).filter((row) => row.group === "needs_you").length;
+}
+
 export function latestTool(timeline) {
   return [...(timeline ?? [])].reverse().find((event) => event.kind === "tool")?.text ?? null;
 }

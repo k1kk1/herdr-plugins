@@ -78,6 +78,13 @@ function appKind(app, program) {
   return null;
 }
 
+function approvalWait(terminal) {
+  const report = terminal?.report && typeof terminal.report === "object"
+    ? terminal.report
+    : terminal?.status && typeof terminal.status === "object" ? terminal.status : null;
+  return ["permission", "approval"].includes(report?.kind);
+}
+
 /** A row from the live agent alone: no transcript, no declaration. */
 function liveOnly(a, now, why) {
   return {
@@ -149,12 +156,17 @@ export function boardRows(live, feed, error, now, terminalList = []) {
       pane_name: t.name ?? null,
       since: t.since ?? null,
       childWaiting: status === "unknown",
+      approvalWaiting: approvalWait(t),
     }];
   });
   const allLive = [...live, ...children];
   const out = allLive.map((raw) => {
     const terminal = terminalByAddress.get(raw.address);
-    const a = raw.parent === undefined && terminal?.parent ? { ...raw, parent: terminal.parent } : raw;
+    const a = {
+      ...raw,
+      ...(raw.parent === undefined && terminal?.parent ? { parent: terminal.parent } : {}),
+      approvalWaiting: raw.approvalWaiting ?? approvalWait(terminal),
+    };
     const r = byAddress.get(a.address);
     const why = r ? null : feed ? "feed にこの Agent が無い（herdr-core の別マシンか、まだ読んでいない）" : error ?? "読み込み中…";
     let row;
@@ -169,6 +181,7 @@ export function boardRows(live, feed, error, now, terminalList = []) {
       row.reason = "状態報告待ち";
       row.stalled_minutes = null;
     }
+    if (a.parent && a.approvalWaiting && row.group === "needs_you" && !row.declaration) row.reason = "承認待ち";
     row.live = a;
     row.place = [a.space_name, /^\d+$/.test(a.tab_name ?? "") ? `tab ${a.tab_name}` : a.tab_name].filter(Boolean).join(" / ");
     return row;

@@ -8,7 +8,7 @@ import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { agents, terminals, spaces, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
 import { SHOWN, summaries, initialSpaceIndex, parseShortstat, shortFolder } from "./spaces.js";
-import { agentCount, childCardLabel, childStatusSummary, detailMeta, plainMarkdown, secondLine as rowSecondLine, shortTool, timelineNewestFirst, turnReply, showsReason } from "./presentation.js";
+import { agentCount, childCardLabel, childStatusSummary, detailMeta, needsYouCount, plainMarkdown, secondLine as rowSecondLine, shortTool, timelineNewestFirst, turnReply, showsReason } from "./presentation.js";
 import { feedState, refreshFeed, reloadConfig, showBadge } from "./hub.js";
 import { detailParts, errorText } from "./config.js";
 import { drawerView } from "./drawer.js";
@@ -119,7 +119,7 @@ export default class AgentBoard extends View {
       if (!checking() && loadedAt) refreshFeed(cx);
     }
     const all = rows(live, this.feed, this.error, now, terminalList);
-    showBadge(all.filter((r) => r.group === "needs_you").length);
+    showBadge(needsYouCount(all));
     if (this.drawer) {
       setAgentOrder(all.map((r) => r.address));
       return drawerView(t, all, now, placement(), {
@@ -498,6 +498,7 @@ export default class AgentBoard extends View {
   reasonBox(t, r) {
     if (!showsReason(r)) return null;
     const d = r.declaration;
+    if (!d && r.reason === "承認待ち") return this.box(t, "理由", [div().text_color(groupColor(t, r.group)).child(r.reason)]);
     if (!d && r.reason === UNDECLARED) return this.box(t, "理由", [div().text_color(groupColor(t, r.group)).child(`${UNDECLARED}  herdr-core では blocked`)]);
     if (!d) return this.box(t, "理由", [div().text_color(t.dim).child("—")]);
     if (d.state === "active") {

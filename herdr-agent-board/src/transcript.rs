@@ -692,6 +692,18 @@ fn is_injected(text: &str) -> bool {
         || t.starts_with("<hc ")
 }
 
+/// A parent message is a real instruction, even though the harness wraps it
+/// in `<hc from="…">`. Keep its sender and body, but hide the transport tag.
+fn parent_instruction(text: &str) -> Option<String> {
+    let rest = text.trim().strip_prefix("<hc from=\"")?;
+    let (sender, body) = rest.split_once("\">")?;
+    if sender.is_empty() || !sender.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        return None;
+    }
+    let body = body.strip_suffix("</hc>")?.trim();
+    (!body.is_empty()).then(|| format!("{sender} より: {body}"))
+}
+
 /// Unwrap Claude's slash-command envelope and drop system reminders.
 fn clean_prompt(text: &str) -> String {
     let mut out = text.to_string();
@@ -715,6 +727,9 @@ fn clean_prompt(text: &str) -> String {
             out = format!("{name} {args}").trim().to_string();
         }
     }
+    if let Some(prompt) = parent_instruction(&out) {
+        return prompt;
+    }
     out.trim().to_string()
 }
 
@@ -728,6 +743,9 @@ pub fn first_line(text: &str) -> String {
 
 /// `Bash: ls -la`, `Edit: src/main.rs` — the tool and its most telling argument.
 fn tool_summary(name: &str, input: &Value) -> String {
+    if let Some(summary) = code_mode_summary(name, input) {
+        return summary;
+    }
     const KEYS: [&str; 9] = [
         "command", "cmd", "file_path", "path", "pattern", "url", "query", "description", "subject",
     ];
@@ -746,6 +764,101 @@ fn tool_summary(name: &str, input: &Value) -> String {
     } else {
         format!("{name}: {arg}")
     }
+}
+
+fn code_mode_summary(name: &str, input: &Value) -> Option<String> {
+    let leaf = name.rsplit(|c| c == '.' || c == '/' || c == ':').next()?;
+    if leaf == "apply_patch" {
+        let patch = input.as_str().or_else(|| input.get("patch").and_then(Value::as_str))?;
+        return patch_summary(patch);
+    }
+    if leaf != "exec" {
+        return None;
+    }
+
+    if let Some(cmd) = input.get("cmd").and_then(Value::as_str) {
+        return Some(format!("Bash: {}", first_line(cmd)));
+    }
+    let code = input.as_str().or_else(|| input.get("code").and_then(Value::as_str))?;
+    if let Some(summary) = patch_summary(code) {
+        return Some(summary);
+    }
+    embedded_exec_command(code).map(|cmd| format!("Bash: {}", first_line(&cmd)))
+}
+
+fn patch_summary(code: &str) -> Option<String> {
+    let normalized = code.replace("\\r\\n", "\n").replace("\\n", "\n").replace("\\r", "\n");
+    if !normalized.contains("*** Begin Patch") {
+        return None;
+    }
+    for line in normalized.lines() {
+        let line = line.trim();
+        for (prefix, label) in [
+            ("*** Update File: ", "Edit"),
+            ("*** Add File: ", "Add"),
+            ("*** Delete File: ", "Delete"),
+        ] {
+            let Some(path) = line.strip_prefix(prefix) else { continue };
+            let path = path.trim().trim_matches(['\"', '\'']);
+            let file = path.rsplit(|c| c == '/' || c == '\\').next().unwrap_or(path);
+            return Some(format!("{label}: {}", if file.is_empty() { "patch" } else { file }));
+        }
+    }
+    Some("Edit: patch".into())
+}
+
+fn embedded_exec_command(code: &str) -> Option<String> {
+    let call = code.find("tools.exec_command")?;
+    let tail = &code[call..];
+    let key = tail.find("cmd")?;
+    let value = tail[key + 3..].trim_start().strip_prefix(':')?.trim_start();
+    read_js_string(value).map(|(cmd, _)| cmd)
+}
+
+fn read_js_string(input: &str) -> Option<(String, usize)> {
+    let quote = input.chars().next()?;
+    if !matches!(quote, '\"' | '\'' | '`') {
+        return None;
+    }
+    let mut escaped = false;
+    for (i, ch) in input.char_indices().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == quote {
+            let end = i + ch.len_utf8();
+            let literal = &input[..end];
+            let raw = &input[quote.len_utf8()..i];
+            let value = if quote == '\"' {
+                serde_json::from_str::<String>(literal).unwrap_or_else(|_| unescape_js(raw))
+            } else {
+                unescape_js(raw)
+            };
+            return Some((value, end));
+        }
+    }
+    None
+}
+
+fn unescape_js(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        match chars.next() {
+            Some('n') => out.push('\n'),
+            Some('r') => out.push('\r'),
+            Some('t') => out.push('\t'),
+            Some('\n') => {}
+            Some(other) => out.push(other),
+            None => out.push('\\'),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -947,6 +1060,40 @@ mod tests {
         ]);
         assert!(claude.turns.is_empty());
         assert!(claude.timeline.is_empty());
+    }
+
+    #[test]
+    fn parent_hc_instructions_are_kept_without_transport_tags() {
+        let codex = codex(&[
+            r#"{"timestamp":"2026-11-21T00:00:01Z","type":"event_msg","payload":{"type":"task_started"}}"#,
+            r#"{"timestamp":"2026-11-21T00:00:02Z","type":"event_msg","payload":{"type":"user_message","message":"<hc from=\"t1q\">追加の作業をお願いします</hc>"}}"#,
+            r#"{"timestamp":"2026-11-21T00:00:03Z","type":"event_msg","payload":{"type":"user_message","message":"<hc>t1s ab-fix7 is blocked</hc>"}}"#,
+        ]);
+        assert_eq!(codex.turns.len(), 1);
+        assert_eq!(codex.turns[0].prompt, "t1q より: 追加の作業をお願いします");
+        assert_eq!(codex.timeline[0].text, "t1q より: 追加の作業をお願いします");
+        assert!(codex.timeline.iter().all(|event| !event.text.contains("is blocked")));
+
+        let claude = claude(&[
+            r#"{"type":"user","timestamp":"2026-11-21T00:00:02Z","message":{"content":"<hc from=\"t1q\">続けて修正してください</hc>"}}"#,
+        ]);
+        assert_eq!(claude.turns.len(), 1);
+        assert_eq!(claude.turns[0].prompt, "t1q より: 続けて修正してください");
+    }
+
+    #[test]
+    fn codex_code_mode_tools_show_the_shell_command_or_patch_target() {
+        let exec = r#"const r = await tools.exec_command({cmd:"cargo test",workdir:"/repo"});"#;
+        assert_eq!(
+            tool_summary("functions.exec", &Value::String(exec.into())),
+            "Bash: cargo test",
+        );
+
+        let patch = r#"const patch = "*** Begin Patch\n*** Update File: herdr-app-agent-board/model.js\n@@\n-const x = 1;\n+const x = 2;\n*** End Patch"; await tools.apply_patch(patch);"#;
+        assert_eq!(
+            tool_summary("functions.exec", &Value::String(patch.into())),
+            "Edit: model.js",
+        );
     }
 
     #[test]
