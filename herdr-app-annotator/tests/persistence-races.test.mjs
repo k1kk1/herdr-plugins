@@ -137,3 +137,32 @@ test('location change waits for saves and for failed saves to be resolved', () =
   assert.equal(shouldDeferLocationChange('a', 'b', false, true, 0, false, true), true);
   assert.equal(shouldDeferLocationChange('a', 'b', false, true, 0, false), false);
 });
+
+test('remote delete versus stale edit stops before resurrecting the annotation', async () => {
+  let raw = null;
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: null, readTextFile: async () => raw,
+    writeTextFile: async (_p, next, expected) => { if (raw !== expected) throw Error('CAS'); raw = next; } };
+  const seed = createUnifiedAnnotationStore(args); await seed.load(); await seed.save({ annotations: [ann('a')] });
+  const a = createUnifiedAnnotationStore(args), b = createUnifiedAnnotationStore(args);
+  await a.load(); await b.load();
+  assert.equal((await a.save({ annotations: [] }, { deletedIds: ['a'] })).ok, true);
+  const result = await b.save({ annotations: [ann('a', 'edited')] });
+  assert.equal(result.ok, false); assert.match(result.error, /競合/);
+  assert.deepEqual((await createUnifiedAnnotationStore(args).load()).annotations, []);
+});
+
+test('a corrupt file cannot be replaced by save or reservation with or without fallback', async () => {
+  for (const withFallback of [false, true]) {
+    let raw = '{broken'; const storage = withFallback ? memoryStorage() : null;
+    const args = { appHomeDir: '/home', repoRoot, fallbackStorage: storage, readTextFile: async () => raw,
+      writeTextFile: async (_p, next, expected) => { if (raw !== expected) throw Error('CAS'); raw = next; } };
+    const store = createUnifiedAnnotationStore(args);
+    if (storage) storage.setItem(store.fallbackKey, JSON.stringify({ annotations: [ann('safe')] }));
+    assert.match((await store.load()).warning, /破損/);
+    assert.equal((await store.save({ annotations: [ann('new')] })).ok, false);
+    const reservation = { token: 't', targetAddress: 't1', attemptId: 'a1', knownAttempts: [] };
+    assert.equal((await store.save({ deliveryLedger: [] }, { reservation, requireAtomicFile: true })).ok, false);
+    assert.equal(raw, '{broken');
+    if (storage) assert.ok(storage.getItem(store.fallbackKey));
+  }
+});

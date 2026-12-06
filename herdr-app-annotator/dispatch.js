@@ -77,6 +77,7 @@ function buildConfirmationToken({
   allowRepoMismatch,
   allowDuplicateResend,
   acknowledgeUncertain,
+  knownAttempts = [],
 }) {
   const material = JSON.stringify({
     idempotencyKey,
@@ -85,6 +86,7 @@ function buildConfirmationToken({
     allowRepoMismatch: Boolean(allowRepoMismatch),
     allowDuplicateResend: Boolean(allowDuplicateResend),
     acknowledgeUncertain: Boolean(acknowledgeUncertain),
+    knownAttempts,
   });
   return `${idempotencyKey}:${simpleHash(material)}`;
 }
@@ -318,9 +320,10 @@ export function prepareDelivery({
           allowRepoMismatch,
           allowDuplicateResend,
           acknowledgeUncertain,
+          knownAttempts: matchingEntries.map(({ attemptId, status }) => ({ attemptId, status })),
         }),
         idempotencyKey,
-        knownAttemptIds: matchingEntries.map((entry) => entry.attemptId),
+        knownAttempts: matchingEntries.map(({ attemptId, status }) => ({ attemptId, status })),
         mode: "herdr-agent",
         targetAddress: targetAgent.address,
         targetLabel: targetAgent.label || targetAgent.address,
@@ -531,8 +534,11 @@ export function createDeliveryController({ initialLedger = [] } = {}) {
       if (plan.targetAddress) inFlightByTarget.add(plan.targetAddress);
       attemptSeq += 1;
       const attemptId = `att_${now()}_${attemptSeq}_${Math.random().toString(36).slice(2)}`;
-      const knownAttemptIds = plan.knownAttemptIds ?? [];
-      if (plan.mode === "herdr-agent" && ledger.some((entry) => entry.token === key && entry.targetAddress === plan.targetAddress && entry.status !== "failed_not_sent" && !knownAttemptIds.includes(entry.attemptId))) {
+      const knownAttempts = plan.knownAttempts ?? [];
+      const currentAttempts = ledger.filter((entry) => entry.token === key && entry.targetAddress === plan.targetAddress);
+      const changedAttempts = knownAttempts.some((known) => !currentAttempts.some((entry) => entry.attemptId === known.attemptId && entry.status === known.status)) ||
+        currentAttempts.some((entry) => entry.status !== "failed_not_sent" && !knownAttempts.some((known) => known.attemptId === entry.attemptId));
+      if (plan.mode === "herdr-agent" && changedAttempts) {
         inFlightByKey.delete(key);
         if (plan.targetAddress) inFlightByTarget.delete(plan.targetAddress);
         return { ok: false, code: "stale_confirmation", outcome: "failed_not_sent", uncertain: false, error: "送信履歴が変わりました。再確認してください" };
@@ -545,7 +551,7 @@ export function createDeliveryController({ initialLedger = [] } = {}) {
           const pending = { token: key, targetAddress: plan.targetAddress, status: "uncertain", attemptId, turn: null, timestamp: now(), errorKind: null };
           appendLedger(pending);
           let saved;
-          try { saved = await persistLedger([...ledger], { reservation: { ...pending, knownAttemptIds }, requireAtomicFile: true }); }
+          try { saved = await persistLedger([...ledger], { reservation: { ...pending, knownAttempts }, requireAtomicFile: true }); }
           catch (e) { saved = { ok: false, error: String(e?.message ?? e) }; }
           if (!saved?.ok) {
             // An ambiguous write may have reached storage; keep the local uncertain record.

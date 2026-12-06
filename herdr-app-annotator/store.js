@@ -423,6 +423,7 @@ export function createUnifiedAnnotationStore({
             lastRaw = raw;
             filePayload = { ...parseStorePayload(raw, repoRoot), source: "file", filePath };
           }
+          if (filePayload?.warning) fallbackConflict = true;
           if (raw === null || raw === undefined) lastRaw = null;
         } catch (e) {
           fileReadError = String(e?.message ?? e);
@@ -478,18 +479,28 @@ export function createUnifiedAnnotationStore({
           deliveryLedger: normalizeDeliveryLedger(state?.deliveryLedger),
           prefs: normalizePrefs(state?.prefs),
         };
-        const reservationConflict = (remote) => options.reservation && remote.deliveryLedger.some((entry) =>
-          entry.token === options.reservation.token && entry.targetAddress === options.reservation.targetAddress &&
-          entry.status !== "failed_not_sent" && entry.attemptId !== options.reservation.attemptId &&
-          !(options.reservation.knownAttemptIds ?? []).includes(entry.attemptId));
+        const reservationConflict = (remote) => {
+          if (!options.reservation) return false;
+          const reservation = options.reservation;
+          const known = reservation.knownAttempts ?? [];
+          const entries = remote.deliveryLedger.filter((entry) => entry.token === reservation.token &&
+            entry.targetAddress === reservation.targetAddress && entry.attemptId !== reservation.attemptId);
+          return known.some((item) => !entries.some((entry) => entry.attemptId === item.attemptId && entry.status === item.status)) ||
+            entries.some((entry) => entry.status !== "failed_not_sent" && !known.some((item) => item.attemptId === entry.attemptId));
+        };
+        const remoteDeletionConflict = (base, remote, local) => {
+          const remoteIds = new Set((remote?.annotations ?? []).map((item) => item.id));
+          const localIds = new Set((local?.annotations ?? []).map((item) => item.id));
+          return (base?.annotations ?? []).some((item) => !remoteIds.has(item.id) && localIds.has(item.id));
+        };
         if (fallbackDriver && fallbackDriver.raw() !== lastFallbackRaw) {
           return { ok: false, persistedTo: "none", error: "別の画面で退避データが変更されました。再読込してください" };
         }
-        if (fallbackConflict) return { ok: false, persistedTo: "none", error: "ファイルと退避データの競合を解消してください" };
+        if (fallbackConflict) return { ok: false, persistedTo: "none", error: "破損またはファイルと退避データの競合を解消してください" };
         const prior = lastState;
         if (reservationConflict(prior)) return { ok: false, persistedTo: "none", error: "別の送信が既に記録されています" };
         // Rebase queued snapshots on successful earlier writes, keeping their unseen entries.
-        if (hasAmbiguousDeletion(enqueueBase, prior, options)) {
+        if (hasAmbiguousDeletion(enqueueBase, prior, options) || remoteDeletionConflict(enqueueBase, prior, normalized)) {
           return { ok: false, persistedTo: "none", error: "同時変更と削除が競合しました。注釈を確認してください" };
         }
         const rebased = reconcilePendingEdits(enqueueBase, normalized, prior, options);
@@ -531,7 +542,7 @@ export function createUnifiedAnnotationStore({
                 if (remoteState.warning || reservationConflict(remoteState)) {
                   return { ok: false, persistedTo: "none", error: remoteState.warning || "別の送信が既に記録されています" };
                 }
-                if (hasAmbiguousDeletion(enqueueBase, remoteState, options)) {
+                if (hasAmbiguousDeletion(enqueueBase, remoteState, options) || remoteDeletionConflict(enqueueBase, remoteState, normalized)) {
                   return { ok: false, persistedTo: "none", error: "同時変更と削除が競合しました。注釈を確認してください" };
                 }
                 const merged = mergeStoreStates(remoteState, normalized, options);

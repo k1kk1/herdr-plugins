@@ -180,3 +180,34 @@ test('a failed final save leaves the durable reservation uncertain on restart', 
   assert.equal(loaded.deliveryLedger.at(-1).status, 'uncertain');
   assert.equal(prepareDelivery({ mode: 'herdr-agent', targetAgent: target, promptText, repoRoot: root, deliveryLedger: loaded.deliveryLedger }).code, 'uncertain_previous_delivery');
 });
+
+test('an acknowledged uncertain attempt that becomes delivered invalidates the retry confirmation', async () => {
+  const makeStore = memoryStore(), first = makeStore(); await first.load();
+  const promptText = bundle(fixtures()).promptMarkdown;
+  const prepare = (ledger = [], acknowledgeUncertain = false) => prepareDelivery({ mode: 'herdr-agent', targetAgent: target, promptText, repoRoot: root, deliveryLedger: ledger, acknowledgeUncertain });
+  const save = (store) => (deliveryLedger, options) => store.save({ deliveryLedger }, options);
+  let release, started; const gate = new Promise(r => { release = r; }); const sent = new Promise(r => { started = r; });
+  const plan = prepare().plan;
+  const pending = createDeliveryController().execute(plan, { confirmedToken: plan.token, persistLedger: save(first), resolveLiveTarget: () => target, transport: { async send() { started(); await gate; return {}; } } });
+  await sent;
+  const second = makeStore(), loaded = await second.load();
+  const retry = prepare(loaded.deliveryLedger, true); assert.equal(retry.ok, true);
+  release(); assert.equal((await pending).ok, true);
+  const fake = createFakeTransport();
+  const result = await createDeliveryController({ initialLedger: loaded.deliveryLedger }).execute(retry.plan, { confirmedToken: retry.plan.token, persistLedger: save(second), resolveLiveTarget: () => target, transport: fake });
+  assert.equal(result.ok, false); assert.equal(fake.calls.length, 0);
+  assert.match(result.error, /送信/);
+  assert.equal((await makeStore().load()).deliveryLedger[0].status, 'delivered');
+});
+
+test('corrupt on-disk store blocks a real reservation path before fake transport', async () => {
+  let raw = '{broken';
+  const store = createUnifiedAnnotationStore({ appHomeDir: '/home', repoRoot: root, fallbackStorage: null,
+    readTextFile: async () => raw, writeTextFile: async (_path, next, expected) => { if (raw !== expected) throw Error('CAS'); raw = next; } });
+  assert.match((await store.load()).warning, /破損/);
+  const plan = prepareDelivery({ mode: 'herdr-agent', targetAgent: target, promptText: 'review', repoRoot: root }).plan;
+  const fake = createFakeTransport();
+  const result = await createDeliveryController().execute(plan, { confirmedToken: plan.token, transport: fake, resolveLiveTarget: () => target,
+    persistLedger: (deliveryLedger, options) => store.save({ deliveryLedger }, options) });
+  assert.equal(result.code, 'persistence_failed'); assert.equal(fake.calls.length, 0); assert.equal(raw, '{broken');
+});
