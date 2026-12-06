@@ -1,6 +1,6 @@
 # Herdr Plugins
 
-[Herdr](https://herdr.dev) 用のプラグイン集です。責務を分けた7つのプラグインと、それらが共有する1つのライブラリで構成されています。
+[Herdr](https://herdr.dev) 用のプラグインと Herdr App 用 Mod の集まりです。
 
 **動いているプロセスを止めずに** Pane を組み替えることを最優先の制約にしています。
 Codex / Claude / dev server / log tail は、移動・交換・統合・集約のどれを行っても再起動されません。
@@ -19,6 +19,8 @@ Codex / Claude / dev server / log tail は、移動・交換・統合・集約�
 
 この分割は `herdr-pane-manager-spec.md` §2.3 / §27 の棲み分け方針に沿ったものです。
 **どのプラグインも他のプラグインを必須依存にしません。** 単体でインストールしても動きます。
+
+Herdr App では [Agent Board](herdr-app-agent-board/) と [Annotator](herdr-app-annotator/) を利用できます。Annotator は差分や Markdown に注釈を付ける試作版です。
 
 ---
 

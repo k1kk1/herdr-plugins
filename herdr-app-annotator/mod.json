@@ -1,0 +1,46 @@
+{
+  "place": "none",
+  "title": "Annotator",
+  "focusable": true,
+  "overlay": {
+    "kind": "dialog",
+    "width": 0.92,
+    "height": 0.9
+  },
+  "palette": [
+    {
+      "title": "Annotator (Popup)",
+      "command": "mod.open",
+      "args": { "name": "herdr-annotator" },
+      "words": "diff markdown review annotate comment git popup dialog"
+    },
+    {
+      "title": "Annotator: Split Right",
+      "command": "pane.split",
+      "args": { "direction": "right", "mod": "herdr-annotator" },
+      "words": "diff markdown review annotate pane split right"
+    },
+    {
+      "title": "Annotator: Split Down",
+      "command": "pane.split",
+      "args": { "direction": "down", "mod": "herdr-annotator" },
+      "words": "diff markdown review annotate pane split down"
+    },
+    {
+      "title": "Annotator: Markdown (Split Right)",
+      "command": "pane.split",
+      "args": {
+        "direction": "right",
+        "mod": "herdr-annotator",
+        "props": { "surface": "markdown" }
+      },
+      "words": "markdown md rich review annotate pane split"
+    }
+  ],
+  "link_handlers": [
+    {
+      "kind": "file",
+      "pattern": "(?i)\\.(md|markdown|mdx)$"
+    }
+  ]
+}
