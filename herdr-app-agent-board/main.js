@@ -11,6 +11,7 @@ import { SHOWN, summaries, initialSpaceIndex, parseShortstat, shortFolder } from
 import { agentCount, childCardLabel, childStatusSummary, detailMeta, needsYouCount, plainMarkdown, secondLine as rowSecondLine, shortTool, timelineNewestFirst, turnReply, showsReason } from "./presentation.js";
 import { feedState, refreshFeed, reloadConfig, showBadge } from "./hub.js";
 import { detailParts, errorText } from "./config.js";
+import { buildTree } from "./tree.js";
 import { drawerView } from "./drawer.js";
 
 // The dialog reads the feed every refresh.board_seconds (2 s), the drawer every
@@ -33,7 +34,7 @@ export default class AgentBoard extends View {
     this.detailOpen = false;
     this.section = 0;
     // "agents" (the default on open) or "spaces"; `spaceFilter` narrows the agents to one space.
-    this.mode = given.view === "spaces" ? "spaces" : "agents";
+    this.mode = ["spaces", "tree"].includes(given.view) ? given.view : "agents";
     this.spaceFilter = null;
     this.selectedSpace = null;
     // `${machine}|${folder}` → { at, stat: {files, added, removed} | null, running }.
@@ -50,8 +51,8 @@ export default class AgentBoard extends View {
       for (;;) {
         const c = await nextCommand();
         if (c === "focus") this.handle.focus();
-        else if (c === "spaces" || c === "agents") this.setMode(c);
-        else if (c === "toggle") this.setMode(this.mode === "spaces" ? "agents" : "spaces");
+        else if (c === "spaces" || c === "agents" || c === "tree") this.setMode(c);
+        else if (c === "toggle") this.setMode(this.nextMode());
         else continue;
         cx.notify();
       }
@@ -132,7 +133,8 @@ export default class AgentBoard extends View {
     }
     const spaceList = spaces();
     if (this.spaceFilter && !spaceList.some((s) => s.id === this.spaceFilter)) this.spaceFilter = null;
-    const list = this.spaceFilter ? all.filter((r) => r.live?.space === this.spaceFilter) : all;
+    const tree = buildTree(spaceList, all);
+    const list = this.mode === "tree" ? tree.flat.filter((item) => item.type === "agent").map((item) => item.row) : this.spaceFilter ? all.filter((r) => r.live?.space === this.spaceFilter) : all;
     setAgentOrder(list.map((r) => r.address));
     const spaceRows = summaries(spaceList, all, now);
     let spaceIndex = spaceRows.findIndex((s) => s.id === this.selectedSpace);
@@ -155,7 +157,7 @@ export default class AgentBoard extends View {
       const next = Math.min(list.length - 1, Math.max(0, index + by));
       this.selected = list[next].address;
       this.section = 0;
-      this.list.scroll_to_item(this.childIndex(list, next));
+      this.list.scroll_to_item(this.mode === "tree" ? tree.flat.findIndex((item) => item.row?.address === this.selected) : this.childIndex(list, next));
       this.detail.scroll_to_item(0);
       cx.notify();
     };
@@ -178,7 +180,7 @@ export default class AgentBoard extends View {
             this.list.scroll_to_item(Math.max(0, spaceRows.indexOf(next)));
           } else if (k === "enter") this.openSpace(space);
           else if (k === "s") this.showSpace(space);
-          else if (k === "v") this.setMode("agents");
+          else if (k === "v") this.setMode(this.nextMode());
           else if (k === "r") this.refresh(cx);
           else return;
           cx.stop_propagation();
@@ -189,7 +191,7 @@ export default class AgentBoard extends View {
           // Back from one space's agents to the spaces.
           this.spaceFilter = null;
           this.mode = "spaces";
-        } else if (k === "v") this.setMode("spaces");
+        } else if (k === "v") this.setMode(this.nextMode());
         else if (k === "escape" || k === "q") {
           if (showDetail && k === "escape") this.detailOpen = false;
           else this.close();
@@ -197,7 +199,8 @@ export default class AgentBoard extends View {
         else if (k === "up" || k === "k") move(-1, cx);
         else if (k === "enter") this.focus(row);
         else if (k === "r") this.refresh(cx);
-        else if ((k === "tab" || k === "right") && !split) this.detailOpen = true;
+        else if (k === "tab" && !split) this.detailOpen = !this.detailOpen;
+        else if (k === "right" && !split) this.detailOpen = true;
         else if (k === "left" && showDetail) this.detailOpen = false;
         else if (k === "pagedown" || k === "J") {
           this.section = Math.min(this.section + 1, 7);
@@ -219,10 +222,10 @@ export default class AgentBoard extends View {
       .when(bySpace, (el) => el.child(this.spacesView(t, spaceRows, spaceIndex, now).flex_1().min_h(0)))
       .when(!bySpace, (el) => el.child(h_flex().flex_1().min_h(0).w_full().overflow_hidden()
         .when(split, (el) => el
-          .child(this.listView(t, list, index, now).w(Math.max(380, Math.floor(this.width * 0.45))).flex_none())
+          .child((this.mode === "tree" ? this.treeView(t, tree.flat, row) : this.listView(t, list, index, now)).w(Math.max(380, Math.floor(this.width * 0.45))).flex_none())
           .child(div().w(1).h_full().bg(t.border).flex_none())
           .child(this.detailView(t, row, now).flex_1().min_w(0)))
-        .when(!split && !showDetail, (el) => el.child(this.listView(t, list, index, now).flex_1().min_w(0)))
+        .when(!split && !showDetail, (el) => el.child((this.mode === "tree" ? this.treeView(t, tree.flat, row) : this.listView(t, list, index, now)).flex_1().min_w(0)))
         .when(showDetail, (el) => el.child(this.detailView(t, row, now).flex_1().min_w(0)))))
       .child(this.footer(t, split, showDetail, bySpace));
   }
@@ -260,12 +263,12 @@ export default class AgentBoard extends View {
   footer(t, split, showDetail, bySpace) {
     const back = this.spaceFilter ? "Esc スペースへ  " : "";
     const keys = bySpace
-      ? "↑↓ / j k 選択  Enter・クリック そのスペースのエージェント  s スペースへ切り替え  v エージェント表示  r 再読込  Esc 閉じる"
+      ? "↑↓ / j k 選択  Enter・クリック そのスペースのエージェント  s スペースへ切り替え  v 表示切替  r 再読込  Esc 閉じる"
       : showDetail
       ? "Esc 一覧へ  PgUp/PgDn 詳細を送る  Enter 移動  q 閉じる"
       : split
-        ? `↑↓ / j k 選択  Enter・クリック 移動  PgUp/PgDn 詳細を送る  v スペース表示  r 再読込  ${back || "Esc 閉じる"}`
-        : `↑↓ / j k 選択  Tab 詳細  Enter・クリック 移動  v スペース表示  r 再読込  ${back || "Esc 閉じる"}`;
+        ? `↑↓ / j k 選択  Enter・クリック 移動  PgUp/PgDn 詳細を送る  v 表示切替  r 再読込  ${back || "Esc 閉じる"}`
+        : `↑↓ / j k 選択  Tab 詳細  Enter・クリック 移動  v 表示切替  r 再読込  ${back || "Esc 閉じる"}`;
     const state = this.error ? `feed: ${this.error}` : this.feed ? "● live" : "読み込み中…";
     // A setting that was ignored, and why; the board runs on its default.
     const setting = errorText(feedState().configErrors);
@@ -275,9 +278,13 @@ export default class AgentBoard extends View {
       .child(div().max_w(360).truncate().text_color(this.error ? t.ansi1 : t.dim).child(state));
   }
 
+  nextMode() {
+    return ({ agents: "spaces", spaces: "tree", tree: "agents" })[this.mode];
+  }
+
   setMode(mode) {
     this.mode = mode;
-    if (mode === "agents") this.spaceFilter = null;
+    if (mode === "agents" || mode === "tree") this.spaceFilter = null;
     this.list.scroll_to_item(0);
   }
 
@@ -326,6 +333,7 @@ export default class AgentBoard extends View {
     return h_flex().h(34).flex_none().px(12).gap(6).items_center().border_b(1).border_color(t.border)
       .child(pill("mode-agents", "エージェント", this.mode === "agents" && !filtered, () => this.setMode("agents")))
       .child(pill("mode-spaces", "スペース", this.mode === "spaces", () => this.setMode("spaces")))
+      .child(pill("mode-tree", "ツリー", this.mode === "tree", () => this.setMode("tree")))
       .when(Boolean(filtered), (el) => el
         .child(div().w(8))
         .child(div().id("filter-chip").px(8).h(22).rounded(5).flex().items_center().gap(6).bg(t.selected).text_size(12)
@@ -386,6 +394,24 @@ export default class AgentBoard extends View {
       .when(s.agents > 0, (el) => el.child(h_flex().pl(17).gap(8).text_size(12).text_color(t.dim)
         .child(div().flex_none().child(s.last ? s.last.clock : "—"))
         .child(div().flex_1().min_w(0).truncate().child(s.last ? s.last.text : ""))));
+  }
+
+  treeView(t, flat, selected) {
+    const children = flat.map((item, index) => {
+      const rollup = item.rollup ? LABEL[item.rollup] ?? item.rollup : "";
+      if (item.type === "space") return h_flex().id(`tree-space-${index}`).px(12).pt(10).pb(4).gap(8)
+        .child(div().font_bold().child(item.space.name ?? "不明なスペース"))
+        .child(div().text_color(item.rollup ? groupColor(t, item.rollup) : t.dim).child(rollup));
+      const r = item.row;
+      return h_flex().id(`tree-${r.address}`).px(12).py(6).gap(5).items_center()
+        .bg(selected?.address === r.address ? t.selected : t.background)
+        .hover((el) => el.bg(t.hover)).cursor_pointer().on_click(() => this.focus(r))
+        .child(div().text_color(t.dim).child(item.connector))
+        .child(div().text_color(groupColor(t, r.group)).child(glyph(r.group)))
+        .child(div().flex_1().min_w(0).truncate().child(r.title))
+        .when(item.rollup !== r.group, (el) => el.child(div().text_color(groupColor(t, item.rollup)).child(`配下: ${rollup}`)));
+    });
+    return v_flex().id("tree-list").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.list).pb(8).children(children);
   }
 
   listView(t, list, index, now) {

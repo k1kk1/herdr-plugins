@@ -32,8 +32,8 @@ Mod は `herdr-agent-board` を次の順に探し、最初に動いたものを�
 
 - コマンドパレットの **Agent Board**（`mod.json` の `palette`）
 - `herdr-app do mod.open --name agent-board`（もう一度で閉じる）
-- タブとして: `tab.new {mod: "agent-board", props: {select: "t3", view: "spaces"}}`。`select` は最初に選ぶ Agent のアドレス、`view: "spaces"` はスペース表示で開く指定（どちらも省略可）
-- 開いているボードの表示の切り替え: `herdr-app do agent-board.spaces`・`agent-board.agents`・`agent-board.toggle`（keys.json の割り当てにも使える）
+- タブとして: `tab.new {mod: "agent-board", props: {select: "t3", view: "spaces"}}`。`select` は最初に選ぶ Agent のアドレス、`view: "spaces"` または `view: "tree"` は表示モードの指定（どちらも省略可）
+- 開いているボードの表示の切り替え: `herdr-app do agent-board.spaces`・`agent-board.agents`・`agent-board.tree`・`agent-board.toggle`（keys.json の割り当てにも使える）
 
 開いたときはエージェント表示です。
 
@@ -62,7 +62,7 @@ keys.json は一度でも編集すると以後の既定の追加が自動では�
 | `↑` `↓` / `j` `k` | 選択を移動 |
 | `Enter`・クリック | `agent.focus {terminal}` で移動してボードを閉じる |
 | `Tab` / `→` | 詳細を開く（狭い画面） |
-| `v` | スペース表示へ（スペースで絞り込み中は `Esc` でスペース表示へ戻る） |
+| `v` | エージェント → スペース → ツリーの順で表示を切り替える（スペースで絞り込み中は `Esc` でスペース表示へ戻る） |
 | `Esc` | 閉じる（狭い画面の詳細では一覧へ戻る） |
 | `q` | 閉じる |
 | `PgUp` `PgDn` / `J` `K` | 詳細を枠ごとに送る |
@@ -89,8 +89,12 @@ keys.json は一度でも編集すると以後の既定の追加が自動では�
 | `↑` `↓` / `j` `k` | 選択を移動 |
 | `Enter`・クリック | そのスペースの Agent だけに絞ったエージェント表示へ（`Esc` で絞り込みを解いてスペース表示へ戻る） |
 | `s` | そのスペースを Herdr App で表示して閉じる（`space.select {id}`） |
-| `v` | エージェント表示へ |
+| `v` | ツリー表示へ |
 | `Esc` / `q` | 閉じる |
+
+### ツリー表示
+
+「ツリー」または `agent-board.tree` で、全スペースの Agent を親・子・孫の階層で表示します。子孫の最も緊急な状態を親とスペースに表示します。矢印キーまたは `j` / `k` は Agent 間を移動し、スペース見出しを飛ばします。`Enter` または Agent のクリックで移動し、狭い画面では `Tab` で詳細を切り替えます。`r` は再読込、`v` は次の表示に切り替えます。
 
 ## 右端の引き出し
 

@@ -126,39 +126,36 @@ export function boardRows(live, feed, error, now, terminalList = []) {
   const byAddress = new Map((feed?.agents ?? []).map((r) => [r.address, r]));
   const liveByAddress = new Map(live.map((a) => [a.address, a]));
   const terminalByAddress = new Map(terminalList.map((t) => [t.address, t]));
-  const children = terminalList.flatMap((t) => {
-    const parent = typeof t.parent === "string" ? t.parent : null;
-    const address = t.address;
-    const programAgent = t.program?.agent === true;
-    const knownAgent = liveByAddress.has(address) || programAgent || Boolean(t.report);
-    if (!parent || !address || !liveByAddress.has(parent) || !knownAgent || liveByAddress.has(address)) return [];
-    // `terminals().status` is the agent report (e.g. `blocked`), while
-    // `terminals().state` is the core lifecycle (`live` / `finished`).
-    if (t.state && t.state !== "live") return [];
-    const parentAgent = liveByAddress.get(parent);
+  // Resolve the entire terminal ancestry, including children listed before parents.
+  // A missing or cyclic parent leaves the child's own location intact.
+  const candidates = new Map(terminalList.filter((t) => t.address && t.parent &&
+    (t.program?.agent === true || Boolean(t.report)) && (!t.state || t.state === "live") &&
+    !liveByAddress.has(t.address)).map((t) => [t.address, t]));
+  const resolved = new Map(liveByAddress);
+  function resolve(address, visiting = new Set()) {
+    if (resolved.has(address)) return resolved.get(address);
+    const t = candidates.get(address);
+    if (!t || visiting.has(address)) return null;
+    visiting.add(address);
+    const parentAgent = resolve(t.parent, visiting);
+    visiting.delete(address);
     const reportState = typeof t.report === "string" ? t.report : t.report?.state ?? t.report?.status;
     const feedState = byAddress.get(address)?.state;
-    const state = [reportState, t.status, feedState].find((candidate) => ["working", "blocked", "done", "idle"].includes(candidate));
-    const status = state ?? "unknown";
+    const status = [reportState, t.status, feedState].find((v) => ["working", "blocked", "done", "idle"].includes(v)) ?? "unknown";
     const kind = appKind(t.app ?? t.report?.app, t.program);
-    return [{
-      address,
-      parent,
-      space: t.space ?? parentAgent.space,
-      space_name: t.space_name ?? parentAgent.space_name,
-      tab: t.tab ?? parentAgent.tab,
-      tab_index: t.tab_index ?? parentAgent.tab_index,
-      tab_name: t.tab_name ?? parentAgent.tab_name,
-      status,
-      app: kind === "claude" ? "claude-code" : kind,
-      program: t.program ?? null,
-      title: t.title || t.name || t.program?.name || address,
-      pane_name: t.name ?? null,
-      since: t.since ?? null,
-      childWaiting: status === "unknown",
-      approvalWaiting: approvalWait(t),
-    }];
-  });
+    const agent = {
+      address, parent: t.parent,
+      space: t.space ?? parentAgent?.space, space_name: t.space_name ?? parentAgent?.space_name,
+      tab: t.tab ?? parentAgent?.tab, tab_index: t.tab_index ?? parentAgent?.tab_index,
+      tab_name: t.tab_name ?? parentAgent?.tab_name, status,
+      app: kind === "claude" ? "claude-code" : kind, program: t.program ?? null,
+      title: t.title || t.name || t.program?.name || address, pane_name: t.name ?? null,
+      since: t.since ?? null, childWaiting: status === "unknown", approvalWaiting: approvalWait(t),
+    };
+    resolved.set(address, agent);
+    return agent;
+  }
+  const children = [...candidates.keys()].map((address) => resolve(address));
   const allLive = [...live, ...children];
   const out = allLive.map((raw) => {
     const terminal = terminalByAddress.get(raw.address);
