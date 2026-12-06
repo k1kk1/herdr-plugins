@@ -1,8 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rows } from "../model.js";
+import { counts, rows } from "../model.js";
 import { summaries } from "../spaces.js";
-import { secondLine } from "../presentation.js";
+import { needsYouCount, secondLine } from "../presentation.js";
+import { buildTree } from "../tree.js";
 
 const parent = {
   address: "t1", status: "working", app: "codex", title: "親", space: "s1", space_name: "active",
@@ -76,4 +77,106 @@ test("child agents count in the space, while shell children do not", () => {
   assert.equal(space.counts.working, 1);
   assert.equal(space.counts.needs_you, 1);
   assert.equal(list.some((row) => row.address === "t3"), false);
+});
+
+test("agents separated by non-agent shells keep parent, space, and descendant urgency", () => {
+  const liveParent = {
+    address: "t1", status: "working", app: "claude-code", title: "Parent worker",
+    space: "s1", space_name: "work", tab: "tab1", tab_index: 2, tab_name: "1", since: 1_000,
+  };
+  const midShellLive = {
+    address: "sh1", parent: "t1", state: "live", status: null, report: null,
+    program: { key: "shell", name: "zsh", agent: false },
+  };
+  const midShellFinished = {
+    address: "sh2", parent: "sh1", state: "finished", status: null, report: null,
+    program: { key: "shell", name: "sh", agent: false },
+  };
+  const grandchild = {
+    address: "t4", parent: "sh2", state: "live", status: "blocked",
+    report: { app: "claude-code", state: "blocked" }, name: "leaf-worker", title: "Claude Code",
+    program: { key: "claude", name: "Claude Code", agent: true },
+  };
+  const list = rows([liveParent], null, null, 2_000, [midShellLive, midShellFinished, grandchild]);
+  assert.deepEqual(list.map((row) => row.address).sort(), ["t1", "t4"]);
+  const child = list.find((row) => row.address === "t4");
+  assert.equal(child.live.parent, "t1");
+  assert.equal(child.live.space, "s1");
+  assert.equal(child.live.space_name, "work");
+  assert.equal(child.live.tab_index, 2);
+  assert.equal(child.group, "needs_you");
+  assert.deepEqual(list.find((row) => row.address === "t1").children, [
+    { address: "t4", title: "leaf-worker", group: "needs_you", state: "blocked" },
+  ]);
+
+  const space = summaries([{ id: "s1", name: "work", active: true }], list, 2_000)[0];
+  assert.equal(space.agents, 2);
+  assert.equal(space.counts.needs_you, 1);
+  assert.equal(space.group, "needs_you");
+
+  const tree = buildTree([{ id: "s1", name: "work", active: true }], list, [midShellLive, midShellFinished, grandchild]);
+  assert.equal(tree.spaces.length, 1);
+  assert.equal(tree.spaces[0].rollup, "needs_you");
+  assert.equal(tree.spaces[0].children[0].rollup, "needs_you");
+  assert.deepEqual(tree.flat.map((item) => item.type === "space" ? item.space.id : `${item.depth}:${item.row.address}`), [
+    "s1",
+    "1:t1",
+    "2:t4",
+  ]);
+});
+
+test("kept live sub-agent under an intermediate non-agent shell links to its ancestor agent", () => {
+  const liveParent = { address: "t1", status: "working", app: "claude-code", title: "Orchestrator", space: "s1", space_name: "work", tab_index: 0 };
+  const liveChild = { address: "t3", status: "blocked", app: "claude-code", title: "Sub", space: "s1", space_name: "work", tab_index: 0 };
+  const terminals = [
+    { address: "sh1", parent: "t1", state: "live", program: { key: "shell", name: "zsh", agent: false } },
+    { address: "t3", parent: "sh1", state: "live", program: { key: "claude", name: "Claude Code", agent: true } },
+  ];
+  const list = rows([liveParent, liveChild], null, null, 2_000, terminals);
+  assert.equal(list.find((row) => row.address === "t3").live.parent, "t1");
+  assert.equal(list.find((row) => row.address === "t1").children[0].address, "t3");
+});
+
+test("explicit names, pane names, templates, and address suffixes distinguish same-app agents", () => {
+  const live = [
+    { address: "t10", status: "working", app: "claude-code", title: "✳ Claude Code", pane_name: "pane-lead", space: "s1", space_name: "work", tab_index: 0 },
+    { address: "t11", status: "blocked", app: "claude-code", title: "Claude Code", space: "s1", space_name: "work", tab_index: 1 },
+  ];
+  const terminals = [
+    { address: "t12", parent: "t10", state: "live", status: "blocked", name: "board-test-child", title: "✳ Claude Code", program: { key: "claude", name: "Claude Code", agent: true } },
+    { address: "t13", parent: "t11", state: "live", status: "idle", template: "reviewer", title: "Claude Code", program: { key: "claude", name: "Claude Code", agent: true } },
+  ];
+  const feed = {
+    agents: [
+      { ...feedRow("t10", "working", "working"), title: "Claude Code" },
+      { ...feedRow("t12", "blocked", "needs_you"), title: "Claude Code" },
+    ],
+  };
+  const list = rows(live, feed, null, 2_000, terminals);
+  assert.equal(list.find((row) => row.address === "t10").title, "pane-lead");
+  assert.equal(list.find((row) => row.address === "t12").title, "board-test-child");
+  assert.equal(list.find((row) => row.address === "t13").title, "reviewer");
+  assert.equal(list.find((row) => row.address === "t11").title, "Claude Code (t11)");
+});
+
+test("unnamed multi-generation agents and duplicate titles disambiguate with addresses across board and children", () => {
+  const live = [
+    { address: "t1w", status: "blocked", app: "claude-code", title: "Claude Code", space: "s1", space_name: "work", tab_index: 0 },
+    { address: "t2a", status: "working", app: "codex", title: "Fix bug", space: "s1", space_name: "work", tab_index: 1 },
+    { address: "t2b", status: "idle", app: "codex", title: "Fix bug", space: "s1", space_name: "work", tab_index: 2 },
+  ];
+  const terminals = [
+    { address: "t1x", parent: "t1w", state: "live", status: "blocked", title: "✳ Claude Code", program: { key: "claude", name: "Claude Code", agent: true } },
+    { address: "t1y", parent: "t1x", state: "live", status: "blocked", title: "Claude Code", program: { key: "claude", name: "Claude Code", agent: true } },
+  ];
+  const list = rows(live, null, null, 2_000, terminals);
+  assert.equal(list.find((row) => row.address === "t1w").title, "Claude Code (t1w)");
+  assert.equal(list.find((row) => row.address === "t1x").title, "Claude Code (t1x)");
+  assert.equal(list.find((row) => row.address === "t1y").title, "Claude Code (t1y)");
+  assert.equal(list.find((row) => row.address === "t1w").children[0].title, "Claude Code (t1x)");
+  assert.equal(list.find((row) => row.address === "t1x").children[0].title, "Claude Code (t1y)");
+  assert.equal(list.find((row) => row.address === "t2a").title, "Fix bug (t2a)");
+  assert.equal(list.find((row) => row.address === "t2b").title, "Fix bug (t2b)");
+  assert.equal(needsYouCount(list), 3);
+  assert.equal(counts(list).needs_you, 3);
 });

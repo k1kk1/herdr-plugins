@@ -110,7 +110,7 @@ export default class AgentBoard extends View {
     // A status change is worth a fresh feed now, not in up to two seconds.
     const signature = [
       ...live.map((a) => `${a.address}:${a.status}`),
-      ...terminalList.filter((a) => a.parent).map((a) => `${a.address}:${a.parent}:${typeof a.report === "object" ? JSON.stringify(a.report) : a.report ?? ""}`),
+      ...terminalList.filter((a) => a.parent).map((a) => `${a.address}:${a.parent}:${a.state ?? ""}:${a.status ?? ""}:${typeof a.report === "object" ? JSON.stringify(a.report) : a.report ?? ""}`),
     ].join(",");
     // So is coming back after the window was covered and polling paused.
     const loadedAt = feedState().loadedAt;
@@ -133,7 +133,7 @@ export default class AgentBoard extends View {
     }
     const spaceList = spaces();
     if (this.spaceFilter && !spaceList.some((s) => s.id === this.spaceFilter)) this.spaceFilter = null;
-    const tree = buildTree(spaceList, all);
+    const tree = buildTree(spaceList, all, terminalList);
     const list = this.mode === "tree" ? tree.flat.filter((item) => item.type === "agent").map((item) => item.row) : this.spaceFilter ? all.filter((r) => r.live?.space === this.spaceFilter) : all;
     setAgentOrder(list.map((r) => r.address));
     const spaceRows = summaries(spaceList, all, now);
@@ -403,12 +403,14 @@ export default class AgentBoard extends View {
         .child(div().font_bold().child(item.space.name ?? "不明なスペース"))
         .child(div().text_color(item.rollup ? groupColor(t, item.rollup) : t.dim).child(rollup));
       const r = item.row;
+      const showAddress = r.title !== r.address && !r.title.endsWith(`(${r.address})`);
       return h_flex().id(`tree-${r.address}`).px(12).py(6).gap(5).items_center()
         .bg(selected?.address === r.address ? t.selected : t.background)
         .hover((el) => el.bg(t.hover)).cursor_pointer().on_click(() => this.focus(r))
         .child(div().text_color(t.dim).child(item.connector))
         .child(div().text_color(groupColor(t, r.group)).child(glyph(r.group)))
         .child(div().flex_1().min_w(0).truncate().child(r.title))
+        .when(showAddress, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(r.address)))
         .when(item.rollup !== r.group, (el) => el.child(div().text_color(groupColor(t, item.rollup)).child(`配下: ${rollup}`)));
     });
     return v_flex().id("tree-list").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.list).pb(8).children(children);
@@ -608,9 +610,12 @@ export default class AgentBoard extends View {
 
   childrenBox(t, r) {
     if (!r.children?.length) return null;
-    return this.box(t, `子エージェント ${r.children.length}`, r.children.map((child) =>
-      h_flex().gap(8).text_size(12.5).items_center()
+    return this.box(t, `子エージェント ${r.children.length}`, r.children.map((child) => {
+      const showAddress = child.title !== child.address && !child.title.endsWith(`(${child.address})`);
+      return h_flex().gap(8).text_size(12.5).items_center()
         .child(div().flex_1().min_w(0).truncate().child(child.title))
-        .child(div().flex_none().text_color(groupColor(t, child.group)).child(child.state === "unknown" ? "状態報告待ち" : LABEL[child.group] ?? child.state))));
+        .when(showAddress, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(child.address)))
+        .child(div().flex_none().text_color(groupColor(t, child.group)).child(child.state === "unknown" ? "状態報告待ち" : LABEL[child.group] ?? child.state));
+    }));
   }
 }

@@ -71,11 +71,68 @@ function ofStatus(status) {
 
 const reasonOf = (status) => (status === "blocked" ? UNDECLARED : "—");
 
+const LOCATION_KEYS = ["space", "space_name", "tab", "tab_index", "tab_name"];
+const SPINNER_PREFIX = /^(?:\[ [!.] \]\s*|[\u2700-\u27BF\u2800-\u28FF·•*]\s*)+/u;
+
+function trimText(value) {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function cleanTitle(value) {
+  return trimText(value).replace(SPINNER_PREFIX, "").trim();
+}
+
 function appKind(app, program) {
   const value = `${app ?? ""} ${program?.key ?? ""} ${program?.name ?? ""}`.toLowerCase();
   if (value.includes("claude")) return "claude";
   if (value.includes("codex")) return "codex";
   return null;
+}
+
+function isGenericTitle(value, a, terminal) {
+  const norm = cleanTitle(value).toLowerCase();
+  if (!norm) return true;
+  const generic = new Set(
+    [
+      a.program?.name,
+      a.program?.key,
+      a.app,
+      terminal?.program?.name,
+      terminal?.program?.key,
+      terminal?.app,
+    ]
+      .map((v) => trimText(v).toLowerCase())
+      .filter(Boolean),
+  );
+  const kind = appKind(a.app ?? terminal?.app ?? terminal?.report?.app, a.program ?? terminal?.program);
+  if (kind === "claude") {
+    generic.add("claude code");
+    generic.add("claude-code");
+    generic.add("claude");
+  } else if (kind === "codex") {
+    generic.add("codex");
+  }
+  return generic.has(norm);
+}
+
+function baseTitleOf(a, terminal, feedRow) {
+  const explicit = trimText(a.pane_name) || trimText(terminal?.name);
+  if (explicit) return { title: explicit, generic: false };
+  for (const raw of [feedRow?.title, a.title, terminal?.title]) {
+    const cleaned = cleanTitle(raw);
+    if (!cleaned || cleaned === a.address) continue;
+    if (!isGenericTitle(cleaned, a, terminal)) return { title: cleaned, generic: false };
+  }
+  const template = trimText(terminal?.template);
+  if (template) return { title: template, generic: false };
+  const fallback =
+    cleanTitle(feedRow?.title) ||
+    cleanTitle(a.title) ||
+    cleanTitle(terminal?.title) ||
+    trimText(a.program?.name) ||
+    trimText(terminal?.program?.name) ||
+    a.address;
+  return { title: fallback, generic: fallback !== a.address && isGenericTitle(fallback, a, terminal) };
 }
 
 function approvalWait(terminal) {
@@ -92,7 +149,7 @@ function liveOnly(a, now, why) {
     group: ofStatus(a.status),
     state: a.status,
     kind: a.app === "claude-code" ? "claude" : a.app === "codex" ? "codex" : null,
-    title: a.title || a.pane_name || a.program?.name || a.address,
+    title: baseTitleOf(a, null, null).title,
     elapsed: a.since ? ago((now - a.since) / 1000) : null,
     tokens: null,
     tokens_label: null,
@@ -126,30 +183,57 @@ export function boardRows(live, feed, error, now, terminalList = []) {
   const byAddress = new Map((feed?.agents ?? []).map((r) => [r.address, r]));
   const liveByAddress = new Map(live.map((a) => [a.address, a]));
   const terminalByAddress = new Map(terminalList.map((t) => [t.address, t]));
-  // Resolve the entire terminal ancestry, including children listed before parents.
-  // A missing or cyclic parent leaves the child's own location intact.
+  // Resolve the entire terminal ancestry, traversing intermediate non-agent shells
+  // and handling children listed before parents. A missing or cyclic parent leaves
+  // the child's own location intact.
   const candidates = new Map(terminalList.filter((t) => t.address && t.parent &&
     (t.program?.agent === true || Boolean(t.report)) && (!t.state || t.state === "live") &&
     !liveByAddress.has(t.address)).map((t) => [t.address, t]));
   const resolved = new Map(liveByAddress);
+  function resolveAncestry(selfAddress, directParent, visiting = new Set([selfAddress])) {
+    const seen = new Set([selfAddress]);
+    const loc = Object.fromEntries(LOCATION_KEYS.map((k) => [k, undefined]));
+    let parentAgent = null;
+    let cur = directParent;
+    while (cur && !seen.has(cur)) {
+      seen.add(cur);
+      const isLiveAgent = liveByAddress.has(cur);
+      const isCandidate = candidates.has(cur);
+      const agentRecord = isLiveAgent
+        ? liveByAddress.get(cur)
+        : isCandidate
+          ? (visiting.has(cur) ? candidates.get(cur) : resolve(cur, visiting))
+          : null;
+      const termRecord = terminalByAddress.get(cur) ?? null;
+      if (!parentAgent && (isLiveAgent || isCandidate)) parentAgent = cur;
+      for (const key of LOCATION_KEYS) {
+        if (loc[key] == null) loc[key] = agentRecord?.[key] ?? termRecord?.[key];
+      }
+      if (parentAgent && LOCATION_KEYS.every((k) => loc[k] != null)) break;
+      const next = termRecord?.parent ?? agentRecord?.parent;
+      if (!next || visiting.has(cur)) break;
+      cur = next;
+    }
+    return { parentAgent, loc };
+  }
   function resolve(address, visiting = new Set()) {
     if (resolved.has(address)) return resolved.get(address);
     const t = candidates.get(address);
     if (!t || visiting.has(address)) return null;
     visiting.add(address);
-    const parentAgent = resolve(t.parent, visiting);
+    const { parentAgent, loc } = resolveAncestry(address, t.parent, visiting);
     visiting.delete(address);
     const reportState = typeof t.report === "string" ? t.report : t.report?.state ?? t.report?.status;
     const feedState = byAddress.get(address)?.state;
     const status = [reportState, t.status, feedState].find((v) => ["working", "blocked", "done", "idle"].includes(v)) ?? "unknown";
     const kind = appKind(t.app ?? t.report?.app, t.program);
     const agent = {
-      address, parent: t.parent,
-      space: t.space ?? parentAgent?.space, space_name: t.space_name ?? parentAgent?.space_name,
-      tab: t.tab ?? parentAgent?.tab, tab_index: t.tab_index ?? parentAgent?.tab_index,
-      tab_name: t.tab_name ?? parentAgent?.tab_name, status,
+      address, parent: parentAgent ?? t.parent,
+      space: t.space ?? loc.space, space_name: t.space_name ?? loc.space_name,
+      tab: t.tab ?? loc.tab, tab_index: t.tab_index ?? loc.tab_index,
+      tab_name: t.tab_name ?? loc.tab_name, status,
       app: kind === "claude" ? "claude-code" : kind, program: t.program ?? null,
-      title: t.title || t.name || t.program?.name || address, pane_name: t.name ?? null,
+      title: t.name || t.title || t.program?.name || address, pane_name: t.name ?? null,
       since: t.since ?? null, childWaiting: status === "unknown", approvalWaiting: approvalWait(t),
     };
     resolved.set(address, agent);
@@ -157,13 +241,24 @@ export function boardRows(live, feed, error, now, terminalList = []) {
   }
   const children = [...candidates.keys()].map((address) => resolve(address));
   const allLive = [...live, ...children];
+  const titleInfoByRow = new Map();
   const out = allLive.map((raw) => {
     const terminal = terminalByAddress.get(raw.address);
+    const directParent = raw.parent ?? terminal?.parent;
+    const ancestry = directParent && liveByAddress.has(raw.address)
+      ? resolveAncestry(raw.address, directParent, new Set([raw.address]))
+      : null;
+    const resolvedParent = ancestry ? (ancestry.parentAgent ?? directParent) : raw.parent;
     const a = {
       ...raw,
-      ...(raw.parent === undefined && terminal?.parent ? { parent: terminal.parent } : {}),
+      ...(resolvedParent !== undefined ? { parent: resolvedParent } : {}),
       approvalWaiting: raw.approvalWaiting ?? approvalWait(terminal),
     };
+    if (ancestry) {
+      for (const key of LOCATION_KEYS) {
+        if (a[key] == null && ancestry.loc[key] != null) a[key] = ancestry.loc[key];
+      }
+    }
     const r = byAddress.get(a.address);
     const why = r ? null : feed ? "feed にこの Agent が無い（herdr-core の別マシンか、まだ読んでいない）" : error ?? "読み込み中…";
     let row;
@@ -179,10 +274,21 @@ export function boardRows(live, feed, error, now, terminalList = []) {
       row.stalled_minutes = null;
     }
     if (a.parent && a.approvalWaiting && row.group === "needs_you" && !row.declaration) row.reason = "承認待ち";
+    const titleInfo = baseTitleOf(a, terminal, r);
+    row.title = titleInfo.title;
+    titleInfoByRow.set(row, titleInfo);
     row.live = a;
     row.place = [a.space_name, /^\d+$/.test(a.tab_name ?? "") ? `tab ${a.tab_name}` : a.tab_name].filter(Boolean).join(" / ");
     return row;
   });
+  const titleCounts = new Map();
+  for (const row of out) titleCounts.set(row.title, (titleCounts.get(row.title) ?? 0) + 1);
+  for (const row of out) {
+    const info = titleInfoByRow.get(row);
+    if (row.title !== row.address && (info?.generic || titleCounts.get(row.title) > 1)) {
+      row.title = `${row.title} (${row.address})`;
+    }
+  }
   for (const row of out) {
     row.children = out
       .filter((child) => child.live?.parent === row.address)
