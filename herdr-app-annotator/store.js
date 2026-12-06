@@ -153,7 +153,7 @@ export function parseStorePayload(raw, repoRoot = "") {
     prefs: { ...DEFAULT_PREFS },
     warning: null,
   };
-  if (raw == null || raw === "") return empty;
+  if (raw == null) return empty;
 
   let parsed;
   try {
@@ -166,6 +166,11 @@ export function parseStorePayload(raw, repoRoot = "") {
     return { ...empty, warning: "保存済み注釈データの形式が不正だったため空の状態で開きました" };
   }
 
+  const declaredVersion = parsed.schemaVersion ?? parsed.version;
+  const invalidVersion = declaredVersion != null && ![1, 2].includes(declaredVersion);
+  const badAnnotations = parsed.annotations !== undefined && !Array.isArray(parsed.annotations);
+  const badLedger = parsed.deliveryLedger !== undefined && !Array.isArray(parsed.deliveryLedger);
+  const badSummary = parsed.summary !== undefined && typeof parsed.summary !== "string";
   const rawList = Array.isArray(parsed.annotations) ? parsed.annotations : [];
   const annotations = [];
   for (const item of rawList) {
@@ -173,6 +178,15 @@ export function parseStorePayload(raw, repoRoot = "") {
     if (normalized) annotations.push(normalized);
   }
   const dropped = rawList.length - annotations.length;
+  const rawLedger = Array.isArray(parsed.deliveryLedger) ? parsed.deliveryLedger : [];
+  const normalizedLedger = normalizeDeliveryLedger(rawLedger);
+  const invalidLedger = rawLedger.length !== normalizedLedger.length || rawLedger.some(item =>
+    (item.targetAddress != null && (typeof item.targetAddress !== "string" || !item.targetAddress)) ||
+    (item.attemptId != null && (typeof item.attemptId !== "string" || !item.attemptId)) ||
+    (item.timestamp != null && (typeof item.timestamp !== "number" || !Number.isFinite(item.timestamp))) ||
+    (item.turn != null && !Number.isInteger(item.turn)) ||
+    (item.errorKind != null && (typeof item.errorKind !== "string" || !item.errorKind)));
+  const invalid = invalidVersion || badAnnotations || badLedger || badSummary || invalidLedger || dropped > 0;
 
   return {
     schemaVersion: STORE_SCHEMA_VERSION,
@@ -181,9 +195,9 @@ export function parseStorePayload(raw, repoRoot = "") {
     updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
     summary: typeof parsed.summary === "string" ? parsed.summary : "",
     annotations: sortAnnotations(annotations),
-    deliveryLedger: normalizeDeliveryLedger(parsed.deliveryLedger),
+    deliveryLedger: normalizedLedger,
     prefs: normalizePrefs(parsed.prefs ?? parsed.preferences),
-    warning: dropped > 0 ? `破損した注釈 ${dropped} 件を除外しました` : null,
+    warning: invalid ? "保存済みデータの形式が不正です。元データを保護するため保存を停止します" : null,
   };
 }
 
@@ -434,6 +448,7 @@ export function createUnifiedAnnotationStore({
         const fb = fallbackDriver.load();
         lastFallbackRaw = fallbackDriver.raw();
         if (lastFallbackRaw !== null) {
+          if (fb.warning) fallbackConflict = true;
           if (filePayload && (filePayload.warning || fb.warning)) {
             fallbackConflict = true;
             lastState = filePayload.warning ? fb : filePayload;
@@ -447,10 +462,13 @@ export function createUnifiedAnnotationStore({
               Boolean(filePayload.summary && fb.summary && filePayload.summary !== fb.summary);
             lastState = mergeStoreStates(filePayload, fb);
             if (!lastState.summary) lastState.summary = filePayload.summary;
+            const sameContent = JSON.stringify({ annotations: filePayload.annotations, summary: filePayload.summary,
+              deliveryLedger: filePayload.deliveryLedger, prefs: filePayload.prefs }) === JSON.stringify({
+              annotations: fb.annotations, summary: fb.summary, deliveryLedger: fb.deliveryLedger, prefs: fb.prefs });
             return { ...lastState, source: "fallback", filePath,
               warning: fallbackConflict
                 ? "ファイルと退避データに競合があります。両方を保護するため保存を停止しました"
-                : "ファイルと退避データを統合しました。削除の競合を確認してください" };
+                : sameContent ? null : "ファイルと退避データを統合しました。削除の競合を確認してください" };
           }
           lastState = fb;
           return { ...fb, warning: fileReadError

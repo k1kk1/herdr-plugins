@@ -742,11 +742,16 @@ function renderReviewTab(view, t, candidates, prompt, bundle, layout) {
                       .text_color(t.accent)
                       .cursor_pointer()
                       .on_click((_e, cx) => {
-                        const res = prepareExplicitHandoff(bundle, {
-                          onHandoff: view.onHandoff,
-                          writeShared: view.handoffSharedKey ? (k, v) => view.writeSharedBundle(k, v) : null,
-                          sharedKey: view.handoffSharedKey,
-                        });
+                        let res;
+                        try {
+                          res = prepareExplicitHandoff(view.buildExplicitHandoff(), {
+                            onHandoff: view.onHandoff,
+                            writeShared: view.handoffSharedKey ? (k, v) => view.writeSharedBundle(k, v) : null,
+                            sharedKey: view.handoffSharedKey,
+                          });
+                        } catch (error) {
+                          res = { ok: false, message: String(error?.message ?? error) };
+                        }
                         view.deliveryStatus = { ok: res.ok, uncertain: false, message: res.message };
                         cx.notify();
                       })
@@ -1101,7 +1106,13 @@ export function renderRightPanel(view, t, candidates, prompt, bundle, layout, co
     )
     .when(Boolean(view.storeWarning), (el) =>
       el.child(
-        div().px(10).py(5).bg(t.raised).text_size(11).text_color(t.ansi3).child(view.storeWarning)
+        v_flex().px(10).py(5).gap(4).bg(t.raised)
+          .child(div().whitespace_normal().text_size(11).text_color(t.ansi3).child(view.storeWarning))
+          .when(view.storeSaveFailed, (el) => el.child(h_flex().gap(8).flex_wrap()
+            .child(div().id("recovery-copy").text_size(11).text_color(t.accent).cursor_pointer()
+              .on_click((_e, cx) => view.copyRecoveryBackup(cx)).child("編集内容をコピー"))
+            .child(div().id("recovery-reload").text_size(11).text_color(t.accent).cursor_pointer()
+              .on_click((_e, cx) => view.reloadRecovery(cx)).child("保存済みを再読込"))))
       )
     )
     .when(Boolean(view.mdStatusMessage), (el) =>

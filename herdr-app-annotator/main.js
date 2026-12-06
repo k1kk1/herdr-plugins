@@ -77,8 +77,11 @@ import {
   clampDocFontSize,
   createUnifiedAnnotationStore,
   reconcilePendingEdits,
+  mergeStoreStates,
   resolveNativeLocalStorage,
 } from "./store.js";
+import { recoveryBackup, canRestoreAfterBackup, recoveryLoadIsCurrent } from "./recovery.js";
+import { reviewEvidence } from "./review-evidence.js";
 import {
   buildUnifiedHandoffPayload,
   formatUnifiedReviewPrompt,
@@ -179,6 +182,7 @@ export default class HerdrAnnotator extends View {
     this.jumpIndex = -1;
     this.loading = false;
     this.diffLoading = false;
+    this.diffLoadedKey = null;
     this.error = null;
     this.diffError = null;
     this.watchHandle = null;
@@ -214,7 +218,10 @@ export default class HerdrAnnotator extends View {
     this.storeReady = false;
     this.pendingStoreSave = false;
     this.storeSavesInFlight = 0;
+    this.storeEditGeneration = 0;
     this.storeSaveFailed = false;
+    this.storeRecoveryBackup = null;
+    this.storeRecovering = false;
     this.pendingStoreOptions = { deletedIds: [], cleared: false };
     this.storeLoadBase = { annotations: [], summary: "" };
     this.storeWarning = null;
@@ -523,6 +530,7 @@ export default class HerdrAnnotator extends View {
 
   persistStore(cx, options = {}) {
     if (checking()) return;
+    this.storeEditGeneration += 1;
     if (!this.storeReady || !this.store) {
       this.pendingStoreSave = true;
       this.pendingStoreOptions.deletedIds.push(...(options.deletedIds ?? []));
@@ -564,6 +572,63 @@ export default class HerdrAnnotator extends View {
           this.storeSource = res.persistedTo;
         }
       }
+      cx.notify();
+    });
+  }
+
+  recoveryState() {
+    return { repoRoot: this.storeRepoRoot, annotations: this.annotations, summary: this.summary,
+      deliveryLedger: this.deliveryController.getLedger(), prefs: this.currentPrefs() };
+  }
+
+  copyRecoveryBackup(cx) {
+    const backup = recoveryBackup(this.recoveryState());
+    cx.write_to_clipboard(backup);
+    this.storeRecoveryBackup = backup;
+    this.storeWarning = "編集内容をコピーしました。安全な場所に保存し、保存済みデータを確認してから『保存済みを再読込』を押してください";
+    cx.notify();
+  }
+
+  reloadRecovery(cx) {
+    if (this.storeRecovering || this.storeSavesInFlight || this.delivering || !this.store) return;
+    const original = this.store;
+    if (!canRestoreAfterBackup(this.recoveryState(), this.storeRecoveryBackup, cx.read_from_clipboard())) {
+      this.storeWarning = "編集内容かクリップボードが変わりました。もう一度『編集内容をコピー』してください";
+      cx.notify(); return;
+    }
+    const snapshot = this.storeRecoveryBackup;
+    const generation = this.storeEditGeneration;
+    const store = createUnifiedAnnotationStore({ appHomeDir: appHome(), repoRoot: this.storeRepoRoot,
+      readTextFile, writeTextFile, fallbackStorage: resolveNativeLocalStorage() });
+    this.storeRecovering = true;
+    this.storeSavesInFlight += 1;
+    cx.spawn(async (cx) => {
+      let loaded;
+      try { loaded = await store.load(); }
+      catch (e) { loaded = { warning: String(e?.message ?? e) }; }
+      this.storeSavesInFlight -= 1;
+      this.storeRecovering = false;
+      if (this.store !== original) return;
+      if (loaded.warning || !recoveryLoadIsCurrent(generation, this.storeEditGeneration, this.storeSavesInFlight, this.delivering) || !canRestoreAfterBackup(this.recoveryState(), snapshot, cx.read_from_clipboard())) {
+        this.storeWarning = loaded.warning
+          ? `再読込を中止しました: ${loaded.warning}。元データを保護し、修復後に再試行してください`
+          : "再読込中に編集内容かクリップボードが変わりました。もう一度コピーしてください";
+        cx.notify(); return;
+      }
+      const ledger = mergeStoreStates(loaded, { deliveryLedger: this.deliveryController.getLedger() }).deliveryLedger;
+      this.store = store;
+      this.annotations = loaded.annotations;
+      this.summary = loaded.summary;
+      this.summaryInput.set_value(this.summary);
+      this.deliveryController.loadLedger(ledger);
+      const ledgerNeedsSave = JSON.stringify(ledger) !== JSON.stringify(loaded.deliveryLedger);
+      this.storeSaveFailed = ledgerNeedsSave;
+      this.storeReady = true;
+      this.storeSource = loaded.source;
+      this.storeRecoveryBackup = null;
+      this.storeWarning = "保存済みデータを再読込しました。コピーした編集内容は安全な場所に保存してください";
+      this.resetDeliveryConfirmFlags();
+      if (ledgerNeedsSave) this.persistStore(cx);
       cx.notify();
     });
   }
@@ -805,7 +870,9 @@ export default class HerdrAnnotator extends View {
       return;
     }
     this.diffLoading = true;
+    this.diffLoadedKey = null;
     this.diffError = null;
+    const scope = this.scope;
     try {
       const result = await loadFileDiff({
         exec,
@@ -818,6 +885,7 @@ export default class HerdrAnnotator extends View {
       });
       if (this.context !== context || this.selectedFile !== path) return;
       this.setDiffRows(result.rows);
+      if (!result.readFailed && this.scope === scope) this.diffLoadedKey = JSON.stringify([context.locKey, scope, path]);
     } catch (e) {
       if (this.context === context && this.selectedFile === path) {
         this.diffError = `差分を取得できませんでした: ${String(e?.message ?? e)}`;
@@ -1599,6 +1667,26 @@ export default class HerdrAnnotator extends View {
     cx.notify();
   }
 
+  buildExplicitHandoff() {
+    const candidates = listCandidateAgents(agents(), {
+      activeSpaceId: this.currentLocation().spaceId, panes: panes(), spaces: spaces(),
+      repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? null,
+    });
+    const targetAgent = candidates.find((candidate) => candidate.address === this.selectedAgentAddress) ?? null;
+    const bundle = buildUnifiedHandoffPayload({
+      repoName: this.repo?.repoName ?? "", repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? "",
+      branch: this.repo?.branch ?? "", scope: this.scope, summary: this.summary, annotations: this.annotations,
+      doc: this.mdDoc, targetAgent, includeResolved: this.reviewIncludeResolved, includeRaw: this.reviewIncludeRaw,
+    });
+    const request = this.initialProps?.handoffRequest;
+    if (request) {
+      const location = this.currentLocation();
+      const activeSpace = spaces().find((space) => space.id === location.spaceId) ?? null;
+      bundle.reviewEvidence = reviewEvidence(request, { ...this, location, activeSpace });
+    }
+    return bundle;
+  }
+
   writeSharedBundle(key, payload) {
     if (!checking() && key) {
       setShared(key, payload);
@@ -1654,6 +1742,7 @@ export default class HerdrAnnotator extends View {
         resolveLiveTarget,
         persistLedger: async (deliveryLedger, options) => {
           const store = this.store;
+          this.storeEditGeneration += 1;
           if (!store || checking()) return { ok: false, error: "台帳の保存先がありません" };
           if (!this.storeReady) return { ok: false, error: "注釈を読み込み中です" };
           const snapshot = {

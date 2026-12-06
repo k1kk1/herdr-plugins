@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createAnnotation } from '../annotations.js';
 import { createUnifiedAnnotationStore, reconcilePendingEdits } from '../store.js';
 import { shouldDeferLocationChange } from '../workspace-state.js';
+import { recoveryBackup, canRestoreAfterBackup, recoveryLoadIsCurrent } from '../recovery.js';
 
 const repoRoot = '/repo';
 const ann = (id, body = id) => createAnnotation({ id, repoRoot, body, now: 1, target: { kind: 'file-line', file: `${id}.js`, startLine: 1, endLine: 1 } });
@@ -165,4 +166,75 @@ test('a corrupt file cannot be replaced by save or reservation with or without f
     assert.equal(raw, '{broken');
     if (storage) assert.ok(storage.getItem(store.fallbackKey));
   }
+});
+
+
+test('corrupt fallback without a file blocks normal writes and reservations', async () => {
+  let raw = null, writes = 0; const storage = memoryStorage();
+  const store = createUnifiedAnnotationStore({ appHomeDir: '/home', repoRoot, fallbackStorage: storage,
+    readTextFile: async () => raw, writeTextFile: async (_p, value) => { writes++; raw = value; } });
+  storage.setItem(store.fallbackKey, '{broken');
+  assert.match((await store.load()).warning, /破損/);
+  assert.equal((await store.save({ annotations: [ann('x')] })).ok, false);
+  assert.equal((await store.save({ deliveryLedger: [] }, { reservation: { token: 't', targetAddress: 't1', attemptId: 'a', knownAttempts: [] }, requireAtomicFile: true })).ok, false);
+  assert.equal(writes, 0); assert.equal(raw, null); assert.equal(storage.getItem(store.fallbackKey), '{broken');
+});
+
+test('recovery backup includes edits and ledger and becomes invalid on edits or clipboard changes', () => {
+  const state = { repoRoot, annotations: [ann('pending')], summary: 'draft', deliveryLedger: [{ token: 't', status: 'uncertain' }], prefs: {} };
+  const copied = recoveryBackup(state);
+  assert.equal(JSON.parse(copied).annotations[0].id, 'pending');
+  assert.equal(JSON.parse(copied).deliveryLedger[0].status, 'uncertain');
+  assert.equal(canRestoreAfterBackup(state, copied, copied), true);
+  assert.equal(canRestoreAfterBackup({ ...state, summary: 'changed' }, copied, copied), false);
+  assert.equal(canRestoreAfterBackup(state, copied, 'other clipboard content'), false);
+  assert.equal(canRestoreAfterBackup(state, null, copied), false);
+});
+
+
+test('malformed persisted fields block writes and reservations without changing fallback', async () => {
+  for (const payload of [
+    { annotations: { invalid: true } },
+    { annotations: [], summary: { draft: "valuable" } },
+    { annotations: [], summary: null },
+    { annotations: [], deliveryLedger: {} },
+    { annotations: [], deliveryLedger: [{ token: 't', status: 'invalid' }] },
+    { annotations: [], deliveryLedger: [{ token: 't', status: 'delivered', targetAddress: 7 }] },
+    { annotations: [], schemaVersion: 99 },
+  ]) {
+    const backing = memoryStorage(); let raw = null, writes = 0;
+    const store = createUnifiedAnnotationStore({ appHomeDir: '/home', repoRoot, fallbackStorage: backing,
+      readTextFile: async () => raw, writeTextFile: async (_p, next) => { writes++; raw = next; } });
+    const original = JSON.stringify(payload); backing.setItem(store.fallbackKey, original);
+    assert.ok((await store.load()).warning);
+    assert.equal((await store.save({ annotations: [] })).ok, false);
+    assert.equal((await store.save({}, { reservation: { token: 't', targetAddress: 'a', attemptId: 'b', knownAttempts: [] }, requireAtomicFile: true })).ok, false);
+    assert.equal(backing.getItem(store.fallbackKey), original); assert.equal(writes, 0);
+  }
+});
+
+test('valid legacy data loads and matching file and fallback allow recovery', async () => {
+  const payload = JSON.stringify({ version: 1, annotations: [ann('legacy')] });
+  const backing = memoryStorage(); let raw = payload;
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: backing, readTextFile: async () => raw,
+    writeTextFile: async (_p, next, expected) => { if (raw !== expected) throw Error('CAS'); raw = next; } };
+  const store = createUnifiedAnnotationStore(args); backing.setItem(store.fallbackKey, payload);
+  const loaded = await store.load(); assert.equal(loaded.warning, null);
+  assert.equal(loaded.annotations[0].id, 'legacy');
+  assert.equal((await store.save(loaded)).ok, true);
+  assert.equal(backing.getItem(store.fallbackKey), null);
+});
+
+test('recovery rejects X to Y to X even with unchanged final content and delayed saves', async () => {
+  let generation = 1, inFlight = 0, value = 'X';
+  const baseline = recoveryBackup({ summary: value }); const startGeneration = generation;
+  let finishY; const delayedY = new Promise(resolve => { finishY = resolve; });
+  value = 'Y'; generation++; inFlight++;
+  const ySave = delayedY.then(() => { inFlight--; });
+  value = 'X'; generation++;
+  assert.equal(canRestoreAfterBackup({ summary: value }, baseline, baseline), true);
+  assert.equal(recoveryLoadIsCurrent(startGeneration, generation, inFlight, false), false);
+  finishY(); await ySave;
+  assert.equal(recoveryLoadIsCurrent(startGeneration, generation, inFlight, false), false);
+  assert.equal(recoveryLoadIsCurrent(generation, generation, 0, false), true);
 });

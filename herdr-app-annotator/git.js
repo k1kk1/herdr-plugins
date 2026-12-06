@@ -180,7 +180,7 @@ export async function loadFileDiff({
     if (!synthesized.binary && synthesized.addedLines > 0 && file.add === 0) {
       file.add = synthesized.addedLines;
     }
-    return synthesized;
+    return { ...synthesized, readFailed: text === null };
   }
 
   let args;
