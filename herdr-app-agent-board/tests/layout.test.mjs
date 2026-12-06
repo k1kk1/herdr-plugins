@@ -103,60 +103,21 @@ test("layoutMetrics adapts split, header, cards, spaces, tree, and detail across
   assert.equal(m1200.detail.wideMeters, true);
 });
 
-test("findSelfPane resolves mod pane by priority, avoids claimed copies, and never returns terminal panes", () => {
-  const panes = [
-    { pane: "p1", terminal: "t1", tab: "tab1", title: "zsh", focused: true },
-    { pane: "p2", terminal: null, mod: "files", tab: "tab1", title: "Files", focused: false },
-    { pane: "p3", terminal: null, mod: "agent-board", tab: "tab1", title: "Agent Board", focused: false },
-    { pane: "p4", terminal: null, mod: "agent-board-pane-test", tab: "tab2", title: "Agent Board", focused: false },
-  ];
-
-  assert.equal(isModPane(panes[0]), false);
-  assert.equal(isModPane(panes[2]), true);
-  assert.equal(isAgentBoardModPane(panes[1]), false);
-  assert.equal(isAgentBoardModPane(panes[2]), true);
-  assert.equal(isAgentBoardModPane(panes[3]), true);
-
-  // Never returns a terminal pane even if focusedInfo.pane or props.pane points to one.
-  assert.equal(
-    findSelfPane([panes[0]], { pane: "p1", tab: "tab1" }, { pane: "p1" }, null, null),
-    null,
-  );
-  // A focused unrelated mod must never become the board's close target.
-  assert.equal(findSelfPane([panes[1]], { pane: "p2", tab: "tab1" }, {}, null, null), null);
-  assert.equal(findSelfPane([panes[1]], { pane: "p2", tab: "tab1" }, { pane: "p2" }, "p2", null), null);
-
-  // Priority 1: props.pane
-  assert.equal(
-    findSelfPane(panes, { pane: "p3", tab: "tab1" }, { pane: "p4" }, "p3", new Set(["p3"])).pane,
-    "p4",
-  );
-
-  // Priority 2: rememberedPaneId
-  assert.equal(
-    findSelfPane(panes, { pane: "p1", tab: "tab1" }, {}, "p4", new Set(["p4"])).pane,
-    "p4",
-  );
-
-  // Priority 3: focusedInfo.pane (respecting claimedIds)
-  assert.equal(
-    findSelfPane(panes, { pane: "p3", tab: "tab1" }, {}, null, null).pane,
-    "p3",
-  );
-  assert.equal(
-    findSelfPane(panes, { pane: "p3", tab: "tab1" }, {}, null, new Set(["p3"])),
-    null,
-  );
-
-  // Priority 4: unique unclaimed Agent Board mod pane in focused tab
-  assert.equal(
-    findSelfPane(panes, { pane: "p1", tab: "tab1" }, {}, null, null).pane,
-    "p3",
-  );
-
-  // Ambiguous when focusedInfo.tab is absent and two Agent Board panes exist unless one is claimed
-  assert.equal(findSelfPane(panes, null, {}, null, null), null);
-  assert.equal(findSelfPane(panes, null, {}, null, new Set(["p3"])).pane, "p4");
+test("unidentified Board panes never claim another Board through focus or candidate count", () => {
+  const a = { pane: "a", terminal: null, mod: "agent-board", tab: "tab1", title: "Agent Board" };
+  const b = { pane: "b", terminal: null, mod: "agent-board", tab: "tab1", title: "Agent Board" };
+  const terminal = { pane: "t", terminal: "t1", tab: "tab1" };
+  // B initializes while A is focused; then focus changes and A initializes.
+  for (const [list, focus, props, remembered, claimed] of [
+    [[terminal, a, b], { pane: "a", tab: "tab1", terminal: null }, {}, null, new Set()],
+    [[terminal, a, b], { pane: "b", tab: "tab1", terminal: null }, {}, null, new Set()],
+    [[terminal, a], { pane: "t", tab: "tab1", terminal: "t1" }, {}, null, new Set()],
+    [[terminal, a, b], { pane: "a", tab: "tab1", terminal: null }, { pane: "a" }, null, new Set()],
+    [[terminal, a, b], { pane: "a", tab: "tab1", terminal: null }, {}, "a", new Set()],
+  ]) {
+    assert.equal(findSelfPane(list, focus, props, remembered, claimed), null);
+    assert.equal(shouldAutoFocusOnInit("pane", list, focus, props, remembered), false);
+  }
 });
 
 test("findSiblingPane prefers lastOtherPaneId, then terminal sibling, else null", () => {
@@ -187,10 +148,10 @@ test("captureOriginContext records caller context for overlay and split pane", (
     { host: "overlay", space: "sp1", tab: "tab1", pane: "p1", terminal: "t1", selfPane: null },
   );
 
-  // Split pane captures its own pane id and its caller sibling pane/terminal.
+  // A pane with no verified identity does not infer its caller.
   assert.deepEqual(
     captureOriginContext("pane", {}, { space: "sp1", tab: "tab1", pane: "p2", terminal: null }, panes, spaceList, "p2"),
-    { host: "pane", space: "sp1", tab: "tab1", pane: "p1", terminal: "t1", selfPane: "p2" },
+    { host: "pane", space: "sp1", tab: "tab1", pane: null, terminal: null, selfPane: null },
   );
 
   assert.deepEqual(
@@ -207,8 +168,8 @@ test("shouldAutoFocusOnInit respects host mode and never steals focus from a ter
   assert.equal(shouldAutoFocusOnInit("drawer", panes, { pane: "p1", terminal: "t1" }), false);
   assert.equal(shouldAutoFocusOnInit("overlay", panes, { pane: "p1", terminal: "t1" }), true);
   assert.equal(shouldAutoFocusOnInit("pane", panes, { pane: "p1", terminal: "t1" }), false);
-  assert.equal(shouldAutoFocusOnInit("pane", panes, { pane: "p2", terminal: null }, {}, "p2"), true);
-  assert.equal(shouldAutoFocusOnInit("pane", panes, { pane: null, terminal: null }, {}), true);
+  assert.equal(shouldAutoFocusOnInit("pane", panes, { pane: "p2", terminal: null }, {}, "p2"), false);
+  assert.equal(shouldAutoFocusOnInit("pane", panes, { pane: null, terminal: null }, {}), false);
 });
 
 test("resolveKeyAction routes overlay and pane keys accurately and lets Herdr modifier shortcuts pass", () => {
@@ -230,12 +191,12 @@ test("resolveKeyAction routes overlay and pane keys accurately and lets Herdr mo
 
   // Split pane mode
   const paneState = { ...base, host: "pane" };
-  assert.equal(resolveKeyAction({ key: "escape" }, paneState), "leave_pane");
+  assert.equal(resolveKeyAction({ key: "escape" }, paneState), null);
   assert.equal(resolveKeyAction({ key: "escape" }, { ...paneState, showDetail: true }), "close_detail");
   assert.equal(resolveKeyAction({ key: "escape" }, { ...paneState, spaceFilter: "sp1" }), "clear_space_filter");
-  assert.equal(resolveKeyAction({ key: "escape" }, { ...paneState, bySpace: true }), "leave_pane");
-  assert.equal(resolveKeyAction({ key: "q" }, paneState), "close");
-  assert.equal(resolveKeyAction({ key: "q" }, { ...paneState, bySpace: true }), "close");
+  assert.equal(resolveKeyAction({ key: "escape" }, { ...paneState, bySpace: true }), null);
+  assert.equal(resolveKeyAction({ key: "q" }, paneState), null);
+  assert.equal(resolveKeyAction({ key: "q" }, { ...paneState, bySpace: true }), null);
 
   // Navigation, detail, mode switching
   assert.equal(resolveKeyAction({ key: "enter" }, paneState), "focus_row");

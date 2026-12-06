@@ -20,37 +20,10 @@ export function isAgentBoardModPane(pane) {
   return isModPane(pane) && (pane.title === "Agent Board" || String(pane.mod).includes("agent-board"));
 }
 
-/**
- * Resolve which PaneInfo belongs to this Agent Board pane instance.
- * Never returns a terminal pane; avoids claiming a pane ID owned by another copy.
+/** No host-provided, per-instance pane identity is available to this view.
+ * Caller props and focus can refer to a different Board, so never infer identity.
  */
-export function findSelfPane(paneList = [], focusedInfo = null, propsObj = null, rememberedPaneId = null, claimedIds = null) {
-  const list = paneList ?? [];
-  const isClaimedByOther = (id) => Boolean(claimedIds && claimedIds.has(id) && id !== rememberedPaneId);
-
-  if (propsObj?.pane) {
-    const byProp = list.find((p) => p.pane === propsObj.pane && isAgentBoardModPane(p));
-    if (byProp) return byProp;
-  }
-
-  if (rememberedPaneId) {
-    const remembered = list.find((p) => p.pane === rememberedPaneId && isAgentBoardModPane(p));
-    if (remembered) return remembered;
-  }
-
-  if (focusedInfo?.pane) {
-    const focusedMod = list.find((p) => p.pane === focusedInfo.pane && isAgentBoardModPane(p) && !isClaimedByOther(p.pane));
-    if (focusedMod) return focusedMod;
-  }
-
-  if (focusedInfo?.tab) {
-    const matchesInTab = list.filter((p) => p.tab === focusedInfo.tab && isAgentBoardModPane(p) && !isClaimedByOther(p.pane));
-    if (matchesInTab.length === 1) return matchesInTab[0];
-    return null;
-  }
-
-  const allMatches = list.filter((p) => isAgentBoardModPane(p) && !isClaimedByOther(p.pane));
-  if (allMatches.length === 1) return allMatches[0];
+export function findSelfPane() {
   return null;
 }
 
@@ -90,19 +63,8 @@ export function captureOriginContext(host, givenProps, focusedInfo, paneList = [
   }
 
   if (host === "pane") {
-    const self = findSelfPane(list, focusedInfo, givenProps, selfPaneId, null);
-    const sibling = findSiblingPane(list, self, null);
-    const callerPane = (focusedInfo?.pane && focusedInfo.pane !== self?.pane)
-      ? (list.find((p) => p.pane === focusedInfo.pane) ?? sibling)
-      : sibling;
-    return {
-      host,
-      space: focusedInfo?.space ?? spaces.find((s) => s.active)?.id ?? null,
-      tab: self?.tab ?? focusedInfo?.tab ?? callerPane?.tab ?? null,
-      pane: callerPane?.pane ?? null,
-      terminal: callerPane?.terminal ?? null,
-      selfPane: self?.pane ?? selfPaneId ?? null,
-    };
+    return { host, space: focusedInfo?.space ?? spaces.find((s) => s.active)?.id ?? null,
+      tab: focusedInfo?.tab ?? null, pane: null, terminal: null, selfPane: null };
   }
 
   return {
@@ -119,10 +81,8 @@ export function captureOriginContext(host, givenProps, focusedInfo, paneList = [
 export function shouldAutoFocusOnInit(host, paneList = [], focusedInfo = null, propsObj = null, selfPaneId = null) {
   if (host === "drawer") return false;
   if (host === "overlay") return true;
-  if (!focusedInfo) return true;
-  if (focusedInfo.terminal !== null) return false;
-  if (selfPaneId) return focusedInfo.pane === selfPaneId;
-  return focusedInfo.pane == null || Boolean(findSelfPane(paneList, focusedInfo, propsObj, selfPaneId));
+  // An unidentified pane must not steal focus from any other pane.
+  return false;
 }
 
 /** Compute responsive layout flags and widths from measured logical px width and host mode. */
@@ -187,8 +147,8 @@ export function resolveKeyAction(event, state) {
   const { host, bySpace, split, showDetail, spaceFilter, hasRow, hasSpace } = state;
 
   if (bySpace) {
-    if (k === "q" && !shift) return "close";
-    if (k === "escape") return host === "overlay" ? "close" : "leave_pane";
+    if (k === "q" && !shift) return host === "overlay" ? "close" : null;
+    if (k === "escape") return host === "overlay" ? "close" : null;
     if (k === "down" || (k === "j" && !shift)) return "move_down";
     if (k === "up" || (k === "k" && !shift)) return "move_up";
     if (k === "enter" && !shift) return hasSpace ? "open_space" : null;
@@ -201,9 +161,9 @@ export function resolveKeyAction(event, state) {
   if (k === "escape") {
     if (showDetail) return "close_detail";
     if (spaceFilter) return "clear_space_filter";
-    return host === "overlay" ? "close" : "leave_pane";
+    return host === "overlay" ? "close" : null;
   }
-  if (k === "q" && !shift) return "close";
+  if (k === "q" && !shift) return host === "overlay" ? "close" : null;
   if (k === "v" && !shift) return "next_mode";
   if (k === "r" && !shift) return "refresh";
   if (k === "pagedown" || k === "J" || (k === "j" && shift)) return "detail_next";

@@ -22,8 +22,6 @@ const TICK_MS = 1000;
 const SPINNER = ["◐", "◓", "◑", "◒"];
 // git diff per space folder: at most this often, and only while the space view shows.
 const GIT_MS = 30000;
-// Track claimed mod pane IDs across open Agent Board pane copies so multiple panes stay distinct.
-const claimedPaneIds = new Set();
 
 export default class AgentBoard extends View {
   init(initial, cx) {
@@ -117,60 +115,23 @@ export default class AgentBoard extends View {
     refreshFeed(cx);
   }
 
-  /** Herdr View lifecycle hook: release claimed pane identity without running close commands. */
-  close() {
-    if (this.paneId) {
-      claimedPaneIds.delete(this.paneId);
-      this.paneId = null;
-    }
-  }
+  // The host does not provide a verified per-instance pane ID. Do not infer it
+  // from focus, user-supplied props, or the number of visible Board panes.
+  selfPane() { return findSelfPane(); }
 
-  selfPane(paneList = panes(), focusedInfo = focused()) {
-    if (this.host !== "pane") return null;
-    return findSelfPane(paneList, focusedInfo, props(), this.paneId, claimedPaneIds);
-  }
+  syncPaneIdentity() { return this.selfPane(); }
 
-  syncPaneIdentity(fromInteraction = false, paneList = panes(), focusedInfo = focused()) {
-    if (this.host !== "pane") return null;
-    if (this.paneId && !paneList.some((p) => p.pane === this.paneId && p.terminal === null && p.mod)) {
-      claimedPaneIds.delete(this.paneId);
-      this.paneId = null;
-    }
-    if (!this.paneId) {
-      const found = findSelfPane(paneList, focusedInfo, props(), null, claimedPaneIds);
-      const canLatch = Boolean(found) && (
-        fromInteraction ||
-        props()?.pane === found.pane ||
-        focusedInfo?.pane === found.pane ||
-        paneList.filter((p) => p.terminal === null && p.mod && !claimedPaneIds.has(p.pane)).length === 1
-      );
-      if (canLatch) {
-        this.paneId = found.pane;
-        claimedPaneIds.add(this.paneId);
-      }
-    }
-    return this.selfPane(paneList, focusedInfo);
-  }
-
-  shouldFocusPane() {
-    return this.host === "pane" && shouldAutoFocusOnInit("pane", panes(), focused(), props(), this.paneId);
-  }
+  shouldFocusPane() { return shouldAutoFocusOnInit("pane"); }
 
   dismiss() {
     if (this.host === "overlay") {
       const overlay = props()?.overlay;
       if (overlay) closeOverlay(overlay);
-    } else if (this.host === "pane") {
-      const self = this.selfPane();
-      if (self) run("pane.close", { pane: self.pane });
     }
   }
 
   leavePane() {
-    if (this.host !== "pane") return;
-    const self = this.selfPane();
-    const sibling = findSiblingPane(panes(), self, this.lastOtherPane);
-    if (sibling) run("pane.focus", { pane: sibling.pane });
+    // Use Herdr's pane navigation when there is no verified pane identity.
   }
 
   openAsPane() {
