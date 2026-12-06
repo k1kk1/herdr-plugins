@@ -5,6 +5,11 @@
 
 const MARKDOWN_EXT_RE = /\.(md|markdown|mdx)$/i;
 
+/** Wait until edits made while loading have a store before leaving a location. */
+export function shouldDeferLocationChange(oldLocKey, nextLocKey, pendingSave, storeReady) {
+  return Boolean(oldLocKey && oldLocKey !== nextLocKey && pendingSave && !storeReady);
+}
+
 /**
  * Returns true if the given file path has a Markdown extension.
  */

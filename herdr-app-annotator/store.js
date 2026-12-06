@@ -291,12 +291,35 @@ export function mergeStoreStates(
   };
 }
 
+/** Applies edits made since a snapshot to a freshly loaded or CAS-merged state. */
+export function reconcilePendingEdits(base, current, incoming, { deletedIds = [], cleared = false } = {}) {
+  const before = new Map((base?.annotations ?? []).map((a) => [a.id, a]));
+  const after = new Map((current?.annotations ?? []).map((a) => [a.id, a]));
+  const result = new Map((cleared ? [] : incoming?.annotations ?? []).map((a) => [a.id, a]));
+  for (const id of deletedIds) result.delete(id);
+  for (const id of before.keys()) if (!after.has(id)) result.delete(id);
+  for (const [id, item] of after) {
+    if (!before.has(id) || JSON.stringify(before.get(id)) !== JSON.stringify(item)) result.set(id, item);
+  }
+  return {
+    annotations: sortAnnotations([...result.values()]),
+    summary: current?.summary !== base?.summary ? current.summary : incoming?.summary ?? "",
+  };
+}
+
 function createLocalStorageDriver({ repoRoot = "", storage } = {}) {
   const backing = storage === undefined ? resolveNativeLocalStorage() : storage;
   const key = storageKeyForRepo(repoRoot);
 
   return {
     key,
+    raw() {
+      try { return backing?.getItem(key) ?? null; } catch { return null; }
+    },
+    hasData() { return this.raw() !== null; },
+    clearIfUnchanged(expected) {
+      if (expected !== null && this.raw() === expected) this.clear();
+    },
     load() {
       if (!backing) {
         return parseStorePayload(null, repoRoot);
@@ -367,6 +390,7 @@ export function createUnifiedAnnotationStore({
     : null;
 
   let lastRaw = null;
+  let lastFallbackRaw = null;
   let writeChain = Promise.resolve();
 
   return {
@@ -381,18 +405,15 @@ export function createUnifiedAnnotationStore({
       };
 
       let fileReadError = null;
+      let filePayload = null;
       if (filePath && typeof readTextFile === "function") {
         try {
           const raw = await readTextFile(filePath);
           if (raw !== null && raw !== undefined) {
             lastRaw = raw;
-            return {
-              ...parseStorePayload(raw, repoRoot),
-              source: "file",
-              filePath,
-            };
+            filePayload = { ...parseStorePayload(raw, repoRoot), source: "file", filePath };
           }
-          lastRaw = null;
+          if (raw === null || raw === undefined) lastRaw = null;
         } catch (e) {
           fileReadError = String(e?.message ?? e);
         }
@@ -400,12 +421,8 @@ export function createUnifiedAnnotationStore({
 
       if (fallbackDriver) {
         const fb = fallbackDriver.load();
-        if (
-          fb.annotations.length > 0 ||
-          fb.summary ||
-          fb.deliveryLedger.length > 0 ||
-          fb.prefs.docFontSize !== null
-        ) {
+        lastFallbackRaw = fallbackDriver.raw();
+        if (lastFallbackRaw !== null) {
           return {
             ...fb,
             warning: fileReadError
@@ -417,6 +434,7 @@ export function createUnifiedAnnotationStore({
         }
       }
 
+      if (filePayload) return filePayload;
       if (fileReadError) {
         return {
           ...empty,
@@ -438,6 +456,9 @@ export function createUnifiedAnnotationStore({
           entry.token === options.reservation.token && entry.targetAddress === options.reservation.targetAddress &&
           entry.status !== "failed_not_sent" && entry.attemptId !== options.reservation.attemptId &&
           !(options.reservation.knownAttemptIds ?? []).includes(entry.attemptId));
+        if (fallbackDriver && fallbackDriver.raw() !== lastFallbackRaw) {
+          return { ok: false, persistedTo: "none", error: "別の画面で退避データが変更されました。再読込してください" };
+        }
         const prior = parseStorePayload(lastRaw, repoRoot);
         if (reservationConflict(prior)) return { ok: false, persistedTo: "none", error: "別の送信が既に記録されています" };
         // Preserve newer ledger entries even when a queued UI save has an older snapshot.
@@ -458,6 +479,8 @@ export function createUnifiedAnnotationStore({
           try {
             await writeTextFile(filePath, serialized.json, lastRaw);
             lastRaw = serialized.json;
+            fallbackDriver?.clearIfUnchanged(lastFallbackRaw);
+            lastFallbackRaw = null;
             return {
               ok: true,
               persistedTo: "file",
@@ -487,6 +510,8 @@ export function createUnifiedAnnotationStore({
                 }
                 await writeTextFile(filePath, mergedSerialized.json, latestRaw);
                 lastRaw = mergedSerialized.json;
+                fallbackDriver?.clearIfUnchanged(lastFallbackRaw);
+                lastFallbackRaw = null;
                 return {
                   ok: true,
                   persistedTo: "file",
@@ -503,6 +528,7 @@ export function createUnifiedAnnotationStore({
           if (fallbackDriver && !options.requireAtomicFile) {
             const fbRes = fallbackDriver.save(normalized);
             if (fbRes.ok) {
+              lastFallbackRaw = fallbackDriver.raw();
               await fallbackDriver.flush().catch(() => {});
               return {
                 ok: true,
@@ -526,6 +552,7 @@ export function createUnifiedAnnotationStore({
         if (fallbackDriver && !options.requireAtomicFile) {
           const fbRes = fallbackDriver.save(normalized);
           if (fbRes.ok) {
+            lastFallbackRaw = fallbackDriver.raw();
             await fallbackDriver.flush().catch(() => {});
             return {
               ok: true,
@@ -559,7 +586,6 @@ export function createUnifiedAnnotationStore({
     },
 
     async clear(deliveryLedger = [], prefs = DEFAULT_PREFS) {
-      fallbackDriver?.clear();
       return this.save({ summary: "", annotations: [], deliveryLedger, prefs }, { cleared: true });
     },
 

@@ -1,0 +1,85 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createAnnotation } from '../annotations.js';
+import { createUnifiedAnnotationStore, reconcilePendingEdits } from '../store.js';
+import { shouldDeferLocationChange } from '../workspace-state.js';
+
+const repoRoot = '/repo';
+const ann = (id, body = id) => createAnnotation({ id, repoRoot, body, now: 1, target: { kind: 'file-line', file: `${id}.js`, startLine: 1, endLine: 1 } });
+function memoryStorage() {
+  const values = new Map();
+  return { getItem: k => values.get(k) ?? null, setItem: (k,v) => values.set(k,v), removeItem: k => values.delete(k) };
+}
+
+test('fallback survives a stale file and a later empty fallback is also restored', async () => {
+  let raw = null, fail = false;
+  const storage = memoryStorage();
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: storage, readTextFile: async () => raw, writeTextFile: async (_p, next, expected) => { if (fail) throw Error('disk'); if (raw !== expected) throw Error('CAS'); raw = next; } };
+  const one = createUnifiedAnnotationStore(args); await one.load();
+  await one.save({ annotations: [ann('old')] });
+  fail = true;
+  assert.equal((await one.save({ annotations: [ann('new')] })).persistedTo, 'fallback');
+  const two = createUnifiedAnnotationStore(args); const loaded = await two.load();
+  assert.equal(loaded.source, 'fallback'); assert.deepEqual(loaded.annotations.map(x => x.id), ['new']);
+  fail = false; assert.equal((await two.save(loaded)).persistedTo, 'file');
+  assert.equal((await createUnifiedAnnotationStore(args).load()).source, 'file');
+  fail = true; await two.save({ annotations: [], summary: '' });
+  const empty = await createUnifiedAnnotationStore(args).load();
+  assert.equal(empty.source, 'fallback'); assert.deepEqual(empty.annotations, []);
+});
+
+test('edits made while loading are applied to loaded annotations', () => {
+  const base = { annotations: [], summary: '' };
+  const incoming = { annotations: [ann('remote')], summary: 'remote summary' };
+  const current = { annotations: [ann('local')], summary: 'typed' };
+  const result = reconcilePendingEdits(base, current, incoming);
+  assert.deepEqual(result.annotations.map(x => x.id), ['local', 'remote']);
+  assert.equal(result.summary, 'typed');
+  assert.deepEqual(reconcilePendingEdits(base, current, incoming, { cleared: true }).annotations.map(x => x.id), ['local']);
+});
+
+test('edits and deletes made while CAS is pending survive the merge', () => {
+  const base = { annotations: [ann('old'), ann('delete')], summary: 'before' };
+  const current = { annotations: [ann('old', 'changed'), ann('new')], summary: 'typed later' };
+  const incoming = { annotations: [ann('old'), ann('delete'), ann('other')], summary: 'before' };
+  const result = reconcilePendingEdits(base, current, incoming);
+  assert.deepEqual(result.annotations.map(x => x.id), ['new', 'old', 'other']);
+  assert.equal(result.annotations.find(x => x.id === 'old').body, 'changed');
+  assert.equal(result.summary, 'typed later');
+});
+
+test('delayed CAS conflict merges another writer and saves edits made during the wait', async () => {
+  let raw = null, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let pause = false, reached;
+  const waiting = new Promise(resolve => { reached = resolve; });
+  const args = { appHomeDir: '/home', repoRoot, fallbackStorage: null, readTextFile: async () => raw,
+    writeTextFile: async (_p, next, expected) => {
+      if (pause) { pause = false; reached(); await gate; }
+      if (raw !== expected) throw Error('CAS');
+      raw = next;
+    } };
+  const a = createUnifiedAnnotationStore(args), b = createUnifiedAnnotationStore(args);
+  await a.load(); await b.load();
+  const snapshot = { annotations: [ann('first')], summary: '' };
+  pause = true;
+  const inFlight = a.save(snapshot);
+  await waiting;
+  assert.equal((await b.save({ annotations: [ann('other')] })).ok, true);
+  const current = { annotations: [ann('first'), ann('later')], summary: 'later summary' };
+  release();
+  const result = await inFlight;
+  assert.ok(result.mergedState);
+  const merged = reconcilePendingEdits(snapshot, current, result.mergedState);
+  assert.equal((await a.save(merged)).ok, true);
+  const reloaded = await createUnifiedAnnotationStore(args).load();
+  assert.deepEqual(reloaded.annotations.map(x => x.id), ['first', 'later', 'other']);
+  assert.equal(reloaded.summary, 'later summary');
+});
+
+test('changing location waits for pending load edits, changing scope does not', () => {
+  assert.equal(shouldDeferLocationChange('repo A', 'repo B', true, false), true);
+  assert.equal(shouldDeferLocationChange('repo A', 'repo A', true, false), false);
+  assert.equal(shouldDeferLocationChange('repo A', 'repo B', true, true), false);
+  assert.equal(shouldDeferLocationChange('repo A', 'repo B', false, false), false);
+});

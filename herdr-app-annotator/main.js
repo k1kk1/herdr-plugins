@@ -76,6 +76,7 @@ import {
   DEFAULT_PREFS,
   clampDocFontSize,
   createUnifiedAnnotationStore,
+  reconcilePendingEdits,
   resolveNativeLocalStorage,
 } from "./store.js";
 import {
@@ -105,6 +106,7 @@ import {
   resolveInitialSurface,
   resolvePresentationMode,
   resolveSurfaceSwitch,
+  shouldDeferLocationChange,
 } from "./workspace-state.js";
 import { renderSegmentedGroup, shortPath, verticalDivider } from "./ui-theme.js";
 import { renderDiffCenter, renderDiffFilesPanel } from "./ui-diff.js";
@@ -209,6 +211,10 @@ export default class HerdrAnnotator extends View {
     this.store = null;
     this.storeRepoRoot = null;
     this.storeSource = "empty";
+    this.storeReady = false;
+    this.pendingStoreSave = false;
+    this.pendingStoreOptions = { deletedIds: [], cleared: false };
+    this.storeLoadBase = { annotations: [], summary: "" };
     this.storeWarning = null;
     this.annotations = [];
     this.summary = String(this.initialProps.summaryNote ?? "");
@@ -514,7 +520,13 @@ export default class HerdrAnnotator extends View {
   }
 
   persistStore(cx, options = {}) {
-    if (checking() || !this.store) return;
+    if (checking()) return;
+    if (!this.storeReady || !this.store) {
+      this.pendingStoreSave = true;
+      this.pendingStoreOptions.deletedIds.push(...(options.deletedIds ?? []));
+      this.pendingStoreOptions.cleared ||= Boolean(options.cleared);
+      return;
+    }
     const store = this.store;
     const snapshot = {
       summary: this.summary,
@@ -526,9 +538,13 @@ export default class HerdrAnnotator extends View {
       const res = await store.save(snapshot, options);
       if (this.store !== store) return;
       if (res.mergedState) {
-        this.annotations = res.mergedState.annotations;
-        this.summary = res.mergedState.summary;
+        const current = { annotations: this.annotations, summary: this.summary };
+        const reconciled = reconcilePendingEdits(snapshot, current, res.mergedState);
+        const changedWhileSaving = JSON.stringify(current) !== JSON.stringify({ annotations: snapshot.annotations, summary: snapshot.summary });
+        this.annotations = reconciled.annotations;
+        this.summary = reconciled.summary;
         this.deliveryController.loadLedger(res.mergedState.deliveryLedger);
+        if (changedWhileSaving) this.persistStore(cx);
         if (this.summaryInput.value() !== this.summary) {
           this.summaryInput.set_value(this.summary);
         }
@@ -605,8 +621,10 @@ export default class HerdrAnnotator extends View {
 
     cx.spawn(async (cx) => {
       const loaded = await store.load();
-      if (this.store !== store || this.context !== context) return;
-      let nextAnnotations = loaded.annotations;
+      if (this.store !== store) return;
+      const current = { annotations: this.annotations, summary: this.summary };
+      const reconciled = reconcilePendingEdits(this.storeLoadBase, current, loaded, this.pendingStoreOptions);
+      let nextAnnotations = reconciled.annotations;
       if (this.mdDoc && this.mdCanonicalFile && !this.mdIsSample) {
         nextAnnotations = reanchorMarkdownAnnotations(
           nextAnnotations,
@@ -615,7 +633,8 @@ export default class HerdrAnnotator extends View {
         );
       }
       this.annotations = nextAnnotations;
-      this.summary = loaded.summary;
+      this.summary = reconciled.summary;
+      this.storeReady = true;
       this.storeWarning = loaded.warning;
       this.storeSource = loaded.source;
       this.deliveryController.loadLedger(loaded.deliveryLedger);
@@ -639,6 +658,12 @@ export default class HerdrAnnotator extends View {
       }
       this.resetDeliveryConfirmFlags();
       this.deliveryStatus = null;
+      if (this.pendingStoreSave) {
+        const pending = this.pendingStoreOptions;
+        this.pendingStoreSave = false;
+        this.pendingStoreOptions = { deletedIds: [], cleared: false };
+        this.persistStore(cx, pending);
+      }
       cx.notify();
     });
   }
@@ -651,6 +676,29 @@ export default class HerdrAnnotator extends View {
     const switching = scopeKey !== this.context?.scopeKey;
 
     if (switching) {
+      const locationChanged = this.context && this.context.locKey !== locKey;
+      // Do not abandon edits waiting for the original repository to finish loading.
+      if (shouldDeferLocationChange(this.context?.locKey, locKey, this.pendingStoreSave, this.storeReady)) return;
+      if (locationChanged) {
+        this.store = null;
+        this.storeRepoRoot = null;
+        this.storeReady = false;
+        this.storeLoadBase = { annotations: [], summary: "" };
+        this.annotations = [];
+        this.summary = "";
+        this.summaryInput.set_value("");
+        this.repo = null;
+        this.activeAnnotationId = null;
+        this.resetDeliveryConfirmFlags();
+        this.deliveryController = createDeliveryController();
+        this.mdWatchHandle?.cancel();
+        this.mdWatchHandle = null;
+        this.mdLoadSeq += 1;
+        this.mdDoc = null;
+        this.mdFilePath = null;
+        this.mdCanonicalFile = null;
+        this.mdIsSample = true;
+      }
       this.watchHandle?.cancel();
       this.watchHandle = null;
       this.context = { locKey, scopeKey, on: loc.on, cwd: loc.cwd, dirtyAt: 0, loadedAt: 0 };
@@ -1600,16 +1648,22 @@ export default class HerdrAnnotator extends View {
         persistLedger: async (deliveryLedger, options) => {
           const store = this.store;
           if (!store || checking()) return { ok: false, error: "台帳の保存先がありません" };
-          const result = await store.save({
+          if (!this.storeReady) return { ok: false, error: "注釈を読み込み中です" };
+          const snapshot = {
             summary: this.summary,
             annotations: this.annotations,
             deliveryLedger,
             prefs: this.currentPrefs(),
-          }, options);
+          };
+          const result = await store.save(snapshot, options);
           if (this.store !== store) return { ok: false, error: "保存先が変更されました" };
           if (result.mergedState) {
-            this.annotations = result.mergedState.annotations;
-            this.summary = result.mergedState.summary;
+            const current = { annotations: this.annotations, summary: this.summary };
+            const reconciled = reconcilePendingEdits(snapshot, current, result.mergedState);
+            const changedWhileSaving = JSON.stringify(current) !== JSON.stringify({ annotations: snapshot.annotations, summary: snapshot.summary });
+            this.annotations = reconciled.annotations;
+            this.summary = reconciled.summary;
+            if (changedWhileSaving) this.persistStore(cx);
           }
           return result;
         },
