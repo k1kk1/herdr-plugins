@@ -200,3 +200,24 @@ test('OSC msg without blocked report is not interpreted as a waiting reason', ()
   const row = rows([agent], null, null, 2000, [terminal])[0];
   assert.equal(row.reason, '—（宣言なし）');
 });
+
+test("pane-verified declaration survives without a verified transcript", () => {
+  const agent = { address: "t3", status: "blocked", app: "codex", title: "", space: "s1" };
+  const declaration = { kind: "question", waiting_for: "worker", what: "待っています", state: "active" };
+  const feed = { ...feedRow("t3", "blocked", "waiting_on_others"), identity_verified: false,
+    declaration_pane_verified: true, declaration, reason: "question · worker · 待っています", title: "別の見出し", last_reply: "別の返信" };
+  const row = rows([agent], { agents: [feed] }, null, 2000, [])[0];
+  assert.equal(row.group, "waiting_on_others");
+  assert.deepEqual(row.declaration, declaration);
+  assert.equal(row.reason, feed.reason);
+  assert.notEqual(row.title, feed.title);
+  assert.equal(row.last_reply, null);
+  const reported = rows([agent], { agents: [feed] }, null, 2000, [{ address: "t3", report: { state: "blocked", msg: "status" } }])[0];
+  assert.equal(reported.reason, feed.reason);
+  const legacy = rows([agent], { agents: [{ ...feed, declaration_pane_verified: undefined }] }, null, 2000, [])[0];
+  assert.equal(legacy.group, "needs_you");
+  assert.equal(legacy.declaration, null);
+  const changed = rows([{ ...agent, status: "working" }], { agents: [feed] }, null, 2000, [])[0];
+  assert.equal(changed.group, "working");
+  assert.equal(changed.declaration, null);
+});

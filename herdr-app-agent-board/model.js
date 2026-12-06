@@ -267,7 +267,16 @@ export function boardRows(live, feed, error, now, terminalList = []) {
     if (r && r.state === a.status) row = { ...r };
     // Keep what the transcript says; only the grouping waits for the next feed.
     else if (r) row = { ...r, group: ofStatus(a.status), state: a.status, declaration: null, reason: reasonOf(a.status), stalled_minutes: null };
-    else row = liveOnly(a, now, why);
+    else {
+      row = liveOnly(a, now, why);
+      // A pane-addressed declaration does not depend on transcript identity.
+      // Legacy feeds do not prove how the declaration was matched.
+      if (candidate?.declaration_pane_verified === true && candidate.state === a.status && candidate.declaration) {
+        row.group = candidate.group;
+        row.declaration = candidate.declaration;
+        row.reason = candidate.reason;
+      }
+    }
     if (a.childWaiting) {
       row.group = "waiting_on_others";
       row.state = "unknown";
@@ -278,7 +287,7 @@ export function boardRows(live, feed, error, now, terminalList = []) {
     if (a.parent && a.approvalWaiting && row.group === "needs_you" && !row.declaration) row.reason = "承認待ち";
     // OSC 7501 msg is the program's own status text, not necessarily the complete question.
     const report = terminal?.report;
-    if (a.status === "blocked" && report?.state === "blocked" && trimText(report.msg)) {
+    if (a.status === "blocked" && row.declaration?.state !== "active" && report?.state === "blocked" && trimText(report.msg)) {
       row.reason = `報告: ${trimText(report.msg)}`;
     }
     const titleInfo = baseTitleOf(a, terminal, r);

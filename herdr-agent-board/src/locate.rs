@@ -141,7 +141,7 @@ impl Locator {
         // Then title matches, then the newest unclaimed file.
         for pass in [true, false] {
             for pane in panes {
-                if out.contains_key(&pane.pane_id) {
+                if out.contains_key(&pane.pane_id) || pane.session_ref.is_some() {
                     continue;
                 }
                 let candidates = self.candidates(pane);

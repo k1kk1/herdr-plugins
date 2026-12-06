@@ -86,6 +86,7 @@ fn agent(row: &Row, session: Option<&Session>, now: i64) -> Value {
     let mut out = json!({
         "address": row.pane_id,
         "identity_verified": row.session.is_some(),
+        "declaration_pane_verified": row.decl.as_ref().is_some_and(|(d, _)| d.pane.as_deref() == Some(row.pane_id.as_str())),
         "group": row.group.key(),
         "group_label": row.group.label(),
         "state": row.state,
@@ -377,6 +378,46 @@ mod tests {
             assert!(row["session"].is_null());
             assert!(row["last_reply"].is_null());
         }
+    }
+
+    #[test]
+    fn unresolved_reference_never_uses_another_session_in_same_directory() {
+        let home = temp("missing-reference");
+        write_home(&home);
+        let (ls, details) = hc_output();
+        let mut panes = parse_terminals(&ls, &details, 1_000_000);
+        for pane in &mut panes {
+            pane.set_test_session_path(&home.join("does-not-exist.jsonl"));
+        }
+        let mut model = model_at(&home);
+        model.refresh_panes(panes, &mut |_| None);
+        let out = build(&model, 1_000_000);
+        for id in ["t3", "t4"] {
+            let row = by_address(&out, id);
+            assert_eq!(row["identity_verified"], false);
+            assert!(row["session"].is_null());
+            assert!(row["last_reply"].is_null());
+        }
+    }
+
+    #[test]
+    fn pane_declaration_is_identified_without_a_session_reference() {
+        let home = temp("pane-declaration");
+        write_home(&home);
+        let (ls, details) = hc_output();
+        let mut model = model_at(&home);
+        model.declarations.declarations.push(Declaration {
+            session: "unresolved".into(), kind: DeclKind::Question,
+            waiting_for: "worker".into(), what: "待っています".into(),
+            since: "2026-11-21T01:00:10Z".into(), pane: Some("t3".into()),
+        });
+        model.refresh_panes(parse_terminals(&ls, &details, 1_000_000), &mut |_| None);
+        let out = build(&model, time::parse("2026-11-21T01:05:00Z").unwrap());
+        let row = by_address(&out, "t3");
+        assert_eq!(row["identity_verified"], false);
+        assert_eq!(row["declaration_pane_verified"], true);
+        assert_eq!(row["group"], "waiting_on_others");
+        assert_eq!(row["declaration"]["what"], "待っています");
     }
 
     #[test]
