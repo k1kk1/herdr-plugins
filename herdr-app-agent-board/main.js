@@ -13,6 +13,7 @@ import { feedState, refreshFeed, reloadConfig, showBadge } from "./hub.js";
 import { detailParts, errorText } from "./config.js";
 import { buildTree } from "./tree.js";
 import { drawerView } from "./drawer.js";
+import { initialScope, scopedRows, waitingQueue } from "./scope.js";
 import { hostKind, findSelfPane, findSiblingPane, captureOriginContext, shouldAutoFocusOnInit, layoutMetrics, resolveKeyAction, footerHint } from "./layout.js";
 
 // The dialog reads the feed every refresh.board_seconds (2 s), the drawer every
@@ -29,6 +30,11 @@ export default class AgentBoard extends View {
     const given = { ...(props() ?? {}), ...(initial ?? {}) };
     this.host = hostKind(given);
     this.drawer = this.host === "drawer";
+    this.personalPanel = given.view === "panel";
+    this.scopeContext = checking() ? null : focused();
+    let savedScope = null;
+    try { if (this.personalPanel) savedScope = localStorage.getItem("agent-board.scope"); } catch {}
+    this.scope = ["all", "space", "pane"].includes(savedScope) ? savedScope : initialScope(this.scopeContext);
     this.signature = "";
     // `props.select`: the agent to select first, e.g. tab.new {mod, props: {select: "t3"}}.
     this.selected = given.select ?? null;
@@ -138,7 +144,7 @@ export default class AgentBoard extends View {
     if (this.host !== "overlay") return;
     const viewProps = this.mode !== "agents" ? { view: this.mode } : undefined;
     this.dismiss();
-    run("pane.split", { direction: "right", mod: "agent-board", ...(viewProps ? { props: viewProps } : {}) });
+    run("pane.split", { direction: "right", mod: "agent-board-personal", ...(viewProps ? { props: viewProps } : {}) });
   }
 
   openDetail(row) {
@@ -182,15 +188,21 @@ export default class AgentBoard extends View {
         configError: errorText(feedState().configErrors),
         error: this.error,
         focus: (r) => this.focus(r),
-        board: () => run("mod.open", { name: "agent-board" }),
+        board: () => run("mod.open", { name: "agent-board-personal" }),
       });
     }
     const spaceList = spaces();
+    const currentFocus = checking() ? null : focused();
+    if (currentFocus?.terminal) this.scopeContext = currentFocus;
+    else if (currentFocus?.space && currentFocus.space !== this.scopeContext?.space) this.scopeContext = currentFocus;
+    const scopeRows = scopedRows(all, this.scope, this.scopeContext, terminalList);
+    const relevant = this.mode === "queue" ? waitingQueue(scopeRows) : scopeRows;
     if (this.spaceFilter && !spaceList.some((s) => s.id === this.spaceFilter)) this.spaceFilter = null;
-    const tree = buildTree(spaceList, all, terminalList);
-    const list = this.mode === "tree" ? tree.flat.filter((item) => item.type === "agent").map((item) => item.row) : this.spaceFilter ? all.filter((r) => r.live?.space === this.spaceFilter) : all;
+    const visibleSpaces = this.scope === "all" ? spaceList : spaceList.filter((s) => s.id === this.scopeContext?.space);
+    const tree = buildTree(visibleSpaces, relevant, terminalList);
+    const list = this.mode === "tree" ? tree.flat.filter((item) => item.type === "agent").map((item) => item.row) : this.spaceFilter ? relevant.filter((r) => r.live?.space === this.spaceFilter) : relevant;
     setAgentOrder(list.map((r) => r.address));
-    const spaceRows = summaries(spaceList, all, now);
+    const spaceRows = summaries(visibleSpaces, scopeRows, now);
     let spaceIndex = spaceRows.findIndex((s) => s.id === this.selectedSpace);
     if (spaceIndex < 0) spaceIndex = initialSpaceIndex(spaceRows);
     const space = spaceRows[spaceIndex];
@@ -297,6 +309,7 @@ export default class AgentBoard extends View {
       .text_size(13)
       .text_color(t.foreground)
       .child(this.header(t, list, m, closable))
+      .child(this.scopeBar(t))
       .child(this.modeBar(t, spaceList, m, bySpace, showDetail, row))
       .when(bySpace, (el) => el.child(this.spacesView(t, spaceRows, spaceIndex, now, m).flex_1().min_h(0)))
       .when(!bySpace, (el) => el.child(h_flex().flex_1().min_h(0).w_full().overflow_hidden()
@@ -403,13 +416,13 @@ export default class AgentBoard extends View {
   }
 
   nextMode() {
-    return ({ agents: "spaces", spaces: "tree", tree: "agents" })[this.mode];
+    return ({ agents: "spaces", spaces: "tree", tree: "queue", queue: "agents" })[this.mode];
   }
 
   setMode(mode) {
     this.mode = mode;
     this.detailOpen = false;
-    if (mode === "agents" || mode === "tree") this.spaceFilter = null;
+    if (mode === "agents" || mode === "tree" || mode === "queue") this.spaceFilter = null;
     this.list.scroll_to_item(0);
   }
 
@@ -451,6 +464,21 @@ export default class AgentBoard extends View {
     }
   }
 
+  scopeBar(t) {
+    const labels = [["all", "全体"], ["space", "ワークスペース"], ["pane", "Pane"]];
+    return h_flex().h(32).flex_none().px(8).gap(4).items_center().border_b(1).border_color(t.border)
+      .children(labels.map(([id, label]) => div().id(`scope-${id}`).px(7).h(22).rounded(5).flex().items_center()
+        .bg(this.scope === id ? t.selected : t.background).text_color(this.scope === id ? t.foreground : t.muted).text_size(11)
+        .cursor_pointer().on_click((_e, cx) => {
+          const current = focused();
+          if (current?.terminal) this.scopeContext = current;
+          else if (current?.space && current.space !== this.scopeContext?.space) this.scopeContext = current;
+          this.scope = id; this.selected = null; this.list.scroll_to_item(0);
+          if (this.personalPanel && !checking()) { try { localStorage.setItem("agent-board.scope", id); } catch {} }
+          cx.notify();
+        }).child(label)));
+  }
+
   modeBar(t, spaceList, m, bySpace, showDetail, row) {
     const px = m.modeBarTight ? 7 : 10;
     const textSize = m.modeBarTight ? 11.5 : 12;
@@ -462,6 +490,7 @@ export default class AgentBoard extends View {
       .child(pill("mode-agents", "エージェント", this.mode === "agents" && !filtered, () => this.setMode("agents")))
       .child(pill("mode-spaces", "スペース", this.mode === "spaces", () => this.setMode("spaces")))
       .child(pill("mode-tree", "ツリー", this.mode === "tree", () => this.setMode("tree")))
+      .child(pill("mode-queue", "確認待ち", this.mode === "queue", () => this.setMode("queue")))
       .when(Boolean(filtered), (el) => el
         .child(div().w(m.modeBarTight ? 4 : 8).flex_none())
         .child(div().id("filter-chip").px(8).h(22).min_w(0).max_w(m.modeBarTight ? 120 : 240).rounded(5).flex().items_center().gap(6).bg(t.selected).text_size(textSize)
@@ -624,6 +653,7 @@ export default class AgentBoard extends View {
         .when(m.card.sparkline, (el) => el.child(this.bars(spark, 3, 14, sparkColor, t)))
         .when(m.card.elapsed, (el) => el.child(div().w(m.card.tight ? 40 : 48).flex_none().text_right().text_size(11.5).text_color(t.dim).child(r.elapsed ?? "—")))
         .when(m.card.tokens, (el) => el.child(div().w(48).flex_none().text_right().text_size(11.5).text_color(t.dim).child(r.tokens_label ?? "—"))))
+      .when(this.mode === "queue", el => el.child(div().pl(22).whitespace_normal().text_size(11).text_color(t.muted).child(r.reason || "待ち理由は取得できません")))
       .child(h_flex().pl(22).gap(8).items_center().text_size(12)
         .child(this.second(t, r, m.card.gaugeWidth).flex_1().min_w(0))
         .when(Boolean(r.children?.length), (el) => el.child(div().flex_none().text_color(t.dim)

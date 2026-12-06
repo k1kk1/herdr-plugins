@@ -261,3 +261,9 @@ exec("herdr-agent-board", ["feed"]) ─┘
 - Codex の `<task-notification>` と `<hc>…</hc>` など、システムからの通知は利用者の発言としてターンや Timeline に入れません
 - Codex 0.170 は手元の設定では `update_plan` を持たず、計画が記録されないため「計画 —」になります。読み取る記録の形は `../herdr-agent-board/README.md` の計画の表を参照
 - Herdr App はシンボリックリンク先の保存を検知しないことがあります。リンクで置いたときは、編集後にボードを開き直してください
+
+## 個人用 Board タブ（作業版）
+
+`personal-layout/my-main-board.json` と `herdr-app-board-tabs` は標準 Mod と既存 `my-main` を変更せず、右上の Files・Changes と並んで Board を開くための個人用コピーです。作業版の Mod 名は `agent-board-personal`、タブ列は `board-tabs` です。ポップアップは `herdr-app do mod.open --name agent-board-personal` で開きます。
+
+Board の「全体」「ワークスペース」「Pane」で対象を選びます。ポップアップは起動時のフォーカス情報から Pane、ワークスペース、全体の順に判定し、常設の Board タブは初回の判定後、手動で選んだ範囲を保持します。Pane は対象ターミナルと親子関係が確認できるエージェントに限り、対象を確認できない場合は空で表示します。「確認待ち」は NEEDS YOU の行だけを並べ、取得できた待ち理由を表示します。Enter は対象へフォーカスを移すだけで、送信や承認はしません。待ち理由が記録されていない場合、質問の内容は取得できません。

@@ -1,0 +1,20 @@
+/** Never infer missing pane/space identity: unknown means an empty filtered view. */
+export function initialScope(focus) {
+  return focus?.terminal ? 'pane' : focus?.space ? 'space' : 'all';
+}
+export function scopedRows(rows, scope, focus, terminalList = []) {
+  if (scope === 'all') return rows;
+  if (scope === 'space') return focus?.space ? rows.filter(r => r.live?.space === focus.space) : [];
+  if (scope !== 'pane' || !focus?.terminal) return [];
+  const parents = new Map(terminalList.map(t => [t.address, t.parent]));
+  for (const row of rows) if (!parents.has(row.address) && row.live?.parent) parents.set(row.address, row.live.parent);
+  return rows.filter(row => {
+    let address = row.address; const seen = new Set();
+    while (address && !seen.has(address)) {
+      if (address === focus.terminal) return true;
+      seen.add(address); address = parents.get(address);
+    }
+    return false;
+  });
+}
+export function waitingQueue(rows) { return rows.filter(row => row.group === 'needs_you'); }

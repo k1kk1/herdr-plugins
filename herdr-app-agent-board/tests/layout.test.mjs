@@ -268,7 +268,7 @@ test("mod.json declares focusable and unique popup + split-pane palette entries"
     pairs.add(pair);
   }
 
-  assert.ok(mod.palette.some((e) => e.command === "mod.open" && e.args?.name === "agent-board"));
-  assert.ok(mod.palette.some((e) => e.command === "pane.split" && e.args?.direction === "right" && e.args?.mod === "agent-board"));
-  assert.ok(mod.palette.some((e) => e.command === "pane.split" && e.args?.direction === "down" && e.args?.mod === "agent-board"));
+  assert.ok(mod.palette.some((e) => e.command === "mod.open" && e.args?.name === "agent-board-personal"));
+  assert.ok(mod.palette.some((e) => e.command === "pane.split" && e.args?.direction === "right" && e.args?.mod === "agent-board-personal"));
+  assert.ok(mod.palette.some((e) => e.command === "pane.split" && e.args?.direction === "down" && e.args?.mod === "agent-board-personal"));
 });
