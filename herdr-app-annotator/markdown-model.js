@@ -110,6 +110,15 @@ export function offsetToPosition(lineIndex, offset) {
   };
 }
 
+/** Exact source ranges of a GFM table's header and data rows, excluding its separator. */
+export function tableRowRanges(doc, block) {
+  if (!doc?.lineIndex || block?.kind !== 'table') return [];
+  return [block.startLine, ...block.rows.map((_, i) => block.startLine + 2 + i)].map(lineNumber => {
+    const index = lineNumber - 1;
+    return { lineNumber, startOffset: doc.lineIndex.lineStarts[index], endOffset: doc.lineIndex.lineEnds[index] };
+  }).filter(row => Number.isInteger(row.startOffset) && Number.isInteger(row.endOffset));
+}
+
 /**
  * Maps 1-based { line, column } back into a clamped UTF-16 offset.
  */

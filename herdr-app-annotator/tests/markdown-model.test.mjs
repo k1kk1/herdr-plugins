@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createAnchorFromRange } from "../annotations.js";
 import {
   buildLineIndex,
   buildPlainTextOffsetMap,
@@ -17,7 +18,19 @@ import {
   safeSlice,
   stripInlineMarkdown,
   truncateText,
+  tableRowRanges,
 } from "../markdown-model.js";
+
+test("table row ranges retain exact original source lines with CRLF and Unicode", () => {
+  const src = "# T\r\n| 名前 | 値 |\r\n| --- | --- |\r\n| 🚀 | 1 |\r\n| 猫 | 2 |\r\n";
+  const doc = parseMarkdownDocument(src, {filePath:"test.md"});
+  const block = doc.blocks.find(item => item.kind === "table");
+  const ranges = tableRowRanges(doc, block);
+  assert.deepEqual(ranges.map(row => row.lineNumber), [2, 4, 5]);
+  assert.deepEqual(ranges.map(row => src.slice(row.startOffset, row.endOffset)), ["| 名前 | 値 |", "| 🚀 | 1 |", "| 猫 | 2 |"]);
+  const anchor = createAnchorFromRange(doc, ranges[1].startOffset, ranges[1].endOffset);
+  assert.equal(anchor.startLine, 4); assert.equal(anchor.endLine, 4); assert.equal(anchor.rawExcerpt, "| 🚀 | 1 |");
+});
 
 test("line index and position conversion handle LF, CRLF, Japanese, and emoji surrogate pairs", () => {
   const lf = "見出し\n本文 🚀 test\n最後";

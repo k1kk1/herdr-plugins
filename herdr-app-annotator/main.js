@@ -116,6 +116,7 @@ import { renderDiffCenter, renderDiffFilesPanel } from "./ui-diff.js";
 import { queuePath, parseQueue, queueContextIsCurrent, queueRemovalIntentMatches, queueDisplayItems, stageQueueIntent, queueIntentIsCurrent, currentQueueSnapshot, updateQueue, verifyReviewedPatch } from "./review-queue.js";
 import { renderMarkdownCenter, renderMarkdownLeftPanel } from "./ui-markdown.js";
 import { renderRightPanel, renderUnifiedComposer } from "./ui-sidebar.js";
+import { canAutoPrepareSingleSend, formatCommentSend } from "./comment-send.js";
 
 const MOD_NAME = "herdr-annotator";
 const POLL_MS = 2000;
@@ -243,7 +244,7 @@ export default class HerdrAnnotator extends View {
     this.composerError = null;
     this.editingId = null;
     this.activeAnnotationId = null;
-    this.category = "suggestion";
+    this.category = "comment";
     this.typingField = null;
 
     this.annSurfaceFilter = "all";
@@ -269,6 +270,7 @@ export default class HerdrAnnotator extends View {
 
     // Explicit delivery gates (never silent auto-select)
     this.selectedAgentAddress = null;
+    this.singleSendId = null;
     this.allowRepoMismatch = false;
     this.allowDuplicateResend = false;
     this.acknowledgeUncertain = false;
@@ -724,10 +726,6 @@ export default class HerdrAnnotator extends View {
       this.storeSource = loaded.source;
       this.deliveryController.loadLedger(loaded.deliveryLedger);
       if (loaded.prefs) {
-        if (loaded.prefs.docFontSize) {
-          this.docFontSize = loaded.prefs.docFontSize;
-          if (this.mdViewMode === "source") this.syncSourceEditor();
-        }
         if (typeof loaded.prefs.showInlineComments === "boolean") {
           this.showInlineComments = loaded.prefs.showInlineComments;
         }
@@ -781,7 +779,11 @@ export default class HerdrAnnotator extends View {
         this.summaryInput.set_value("");
         this.repo = null;
         this.activeAnnotationId = null;
+        this.selectedAgentAddress = null;
+        this.singleSendId = null;
+        this.allowRepoMismatch = false;
         this.resetDeliveryConfirmFlags();
+        this.deliveryStatus = null;
         this.deliveryController = createDeliveryController();
         this.mdWatchHandle?.cancel();
         this.mdWatchHandle = null;
@@ -1229,7 +1231,7 @@ export default class HerdrAnnotator extends View {
     this.composerTarget = target;
     this.composerError = null;
     this.editingId = null;
-    this.category = "suggestion";
+    this.category = "comment";
     this.rightTab = "annotations";
     this.commentInput.set_value("");
     this.commentInput.focus();
@@ -1748,6 +1750,7 @@ export default class HerdrAnnotator extends View {
   deleteAnnotation(id, cx) {
     this.annotations = removeAnnotation(this.annotations, id);
     if (this.activeAnnotationId === id) this.activeAnnotationId = null;
+    if (this.singleSendId === id) this.singleSendId = null;
     if (this.editingId === id) this.closeComposer(true);
     this.persistStore(cx, { deletedIds: [id] });
     this.resetDeliveryConfirmFlags();
@@ -1760,6 +1763,7 @@ export default class HerdrAnnotator extends View {
     this.annotations = [];
     this.summary = "";
     this.activeAnnotationId = null;
+    this.singleSendId = null;
     this.summaryInput.set_value("");
     this.confirmClearAll = false;
     this.resetDeliveryConfirmFlags();
@@ -1816,9 +1820,32 @@ export default class HerdrAnnotator extends View {
   }
 
   openReviewTab(cx) {
+    if (this.singleSendId) this.deliveryStatus = null;
+    this.singleSendId = null;
+    this.pendingDelivery = null;
     this.rightTab = "review";
     this.narrowPanel = "review";
     cx.notify();
+  }
+
+  sendSavedComment(cx) {
+    this.saveComposer(cx);
+    if (this.composerOpen || !this.activeAnnotationId) return;
+    this.singleSendId = this.activeAnnotationId;
+    this.rightTab = "review";
+    this.narrowPanel = "review";
+    this.allowRepoMismatch = false;
+    this.resetDeliveryConfirmFlags();
+    const loc = this.currentLocation();
+    const candidates = listCandidateAgents(agents(), { activeSpaceId: loc.spaceId, panes: panes(), spaces: spaces(), repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? null });
+    if (canAutoPrepareSingleSend(candidates, this.selectedAgentAddress, loc.spaceId)) {
+      this.prepareAgentSend(candidates, this.currentCommentPrompt(), cx);
+    }
+    cx.notify();
+  }
+
+  currentCommentPrompt() {
+    return formatCommentSend(this.annotations, this.singleSendId, { repoName: this.repo?.repoName ?? '', repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? '', branch: this.repo?.branch ?? '', scope: this.scope, includeRaw: this.reviewIncludeRaw });
   }
 
   // --- Copy / Shared / Agent Delivery ---
@@ -1842,8 +1869,9 @@ export default class HerdrAnnotator extends View {
     const targetAgent = candidates.find((candidate) => candidate.address === this.selectedAgentAddress) ?? null;
     const bundle = buildUnifiedHandoffPayload({
       repoName: this.repo?.repoName ?? "", repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? "",
-      branch: this.repo?.branch ?? "", scope: this.scope, summary: this.summary, annotations: this.annotations,
-      doc: this.mdDoc, targetAgent, includeResolved: this.reviewIncludeResolved, includeRaw: this.reviewIncludeRaw,
+      branch: this.repo?.branch ?? "", scope: this.scope, summary: this.singleSendId ? "" : this.summary,
+      annotations: this.singleSendId ? this.annotations.filter(annotation => annotation.id === this.singleSendId) : this.annotations,
+      doc: this.mdDoc, targetAgent, includeResolved: this.singleSendId ? true : this.reviewIncludeResolved, includeRaw: this.reviewIncludeRaw,
     });
     const request = this.initialProps?.handoffRequest;
     if (request) {
@@ -1886,6 +1914,7 @@ export default class HerdrAnnotator extends View {
   confirmAgentSend(cx) {
     const plan = this.pendingDelivery;
     if (!plan || this.delivering || this.deliveryController.isInFlight()) return;
+    const singleSend = Boolean(this.singleSendId);
     this.delivering = true;
     this.deliveryStatus = null;
     cx.notify();
@@ -1942,6 +1971,7 @@ export default class HerdrAnnotator extends View {
         this.deliveryStatus = {
           ok: true,
           uncertain: false,
+          singleSend,
           message: `送信完了: ${plan.targetAddress}${turnSuffix}`,
         };
       } else if (result.uncertain) {
@@ -2073,7 +2103,7 @@ export default class HerdrAnnotator extends View {
           .truncate()
           .text_size(11.5)
           .text_color(t.muted)
-          .child(repoLabel)
+          .child([repoLabel, this.surface === "markdown" ? this.mdFilePath?.split("/").pop() : this.selectedFile].filter(Boolean).join(" · "))
       )
       .child(
         renderSegmentedGroup(
@@ -2217,8 +2247,12 @@ export default class HerdrAnnotator extends View {
             .when(active, (e) => e.font_semibold())
             .cursor_pointer()
             .on_click((_e, cx) => {
+              if (item.id === "review") {
+                this.openReviewTab(cx);
+                return;
+              }
               this.narrowPanel = item.id;
-              if (item.id === "annotations" || item.id === "review") {
+              if (item.id === "annotations") {
                 this.rightTab = item.id;
               }
               cx.notify();
@@ -2262,6 +2296,11 @@ export default class HerdrAnnotator extends View {
   }
 
   render(cx) {
+    const configuredFontSize = defaultDocFontSize();
+    if (configuredFontSize !== this.docFontSize) {
+      this.docFontSize = configuredFontSize;
+      if (this.mdViewMode === "source" && this.mdDoc) this.syncSourceEditor();
+    }
     if (!checking()) {
       const loc = this.currentLocation();
       const locKey = JSON.stringify([loc.cwd, loc.on]);
@@ -2326,7 +2365,7 @@ export default class HerdrAnnotator extends View {
       this.resetDeliveryConfirmFlags();
     }
 
-    const prompt = formatUnifiedReviewPrompt({
+    const prompt = this.singleSendId ? this.currentCommentPrompt() : formatUnifiedReviewPrompt({
       repoName: this.repo?.repoName ?? "",
       repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? "",
       branch: this.repo?.branch ?? "",
@@ -2346,11 +2385,11 @@ export default class HerdrAnnotator extends View {
       repoRoot: this.repo?.root ?? this.canonicalRootForMd() ?? "",
       branch: this.repo?.branch ?? "",
       scope: this.scope,
-      summary: this.summary,
-      annotations: this.annotations,
+      summary: this.singleSendId ? "" : this.summary,
+      annotations: this.singleSendId ? this.annotations.filter(annotation => annotation.id === this.singleSendId) : this.annotations,
       doc: this.mdDoc,
       targetAgent: selectedCandidate,
-      includeResolved: this.reviewIncludeResolved,
+      includeResolved: this.singleSendId ? true : this.reviewIncludeResolved,
       includeRaw: this.reviewIncludeRaw,
     });
 

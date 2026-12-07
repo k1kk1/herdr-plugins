@@ -382,6 +382,14 @@
                               "view": "panel"
                             }
                           }
+                        },
+                        {
+                          "id": "annotator-panel",
+                          "type": "block",
+                          "content": {
+                            "mod": "herdr-annotator",
+                            "props": { "bare": true }
+                          }
                         }
                       ],
                       "active": "files"

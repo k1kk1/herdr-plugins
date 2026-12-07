@@ -9,7 +9,6 @@ import { settings } from "herdr";
 import { untab } from "./diff.js";
 import { truncateText } from "./markdown-model.js";
 import {
-  ANNOTATION_CATEGORIES,
   CATEGORIES,
   countAnnotationsBySurface,
   filterAnnotations,
@@ -113,27 +112,6 @@ export function renderUnifiedComposer(view, t, compact = false) {
       )
     )
     .child(
-      h_flex()
-        .gap(5)
-        .flex_wrap()
-        .children(
-          ANNOTATION_CATEGORIES.map((catId) => {
-            const cat = CATEGORIES[catId];
-            return pillButton(
-              `composer-cat-${catId}`,
-              cat.label,
-              view.category === catId,
-              t,
-              (_e, cx) => {
-                view.category = catId;
-                cx.notify();
-              },
-              { color: categoryColor(t, catId), compact: true }
-            );
-          })
-        )
-    )
-    .child(
       div()
         .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
         .w_full()
@@ -154,12 +132,20 @@ export function renderUnifiedComposer(view, t, compact = false) {
     )
     .child(
       h_flex()
-        .gap(8)
+        .id("composer-actions")
+        .w_full()
+        .min_w(0)
+        .flex_wrap()
+        .gap(6)
         .items_center()
+        .justify_end()
         .when(Boolean(view.editingId), (el) =>
           el.child(
             div()
               .id("composer-delete")
+              .mr_auto()
+              .flex_none()
+              .whitespace_nowrap()
               .px(9)
               .h(26)
               .rounded(6)
@@ -174,10 +160,29 @@ export function renderUnifiedComposer(view, t, compact = false) {
               .child("削除")
           )
         )
-        .child(div().flex_1())
+        .child(
+          div()
+            .id("composer-review-send")
+            .flex_none()
+            .whitespace_nowrap()
+            .px(8)
+            .h(26)
+            .rounded(6)
+            .border_1()
+            .border_color(t.border)
+            .flex()
+            .items_center()
+            .text_size(11)
+            .cursor_pointer()
+            .tooltip("このコメントを保存して、送信先と内容を確認します")
+            .on_click((_e, cx) => view.sendSavedComment(cx))
+            .child("このコメントを送信")
+        )
         .child(
           div()
             .id("composer-cancel")
+            .flex_none()
+            .whitespace_nowrap()
             .px(10)
             .h(26)
             .rounded(6)
@@ -197,6 +202,8 @@ export function renderUnifiedComposer(view, t, compact = false) {
         .child(
           div()
             .id("composer-save")
+            .flex_none()
+            .whitespace_nowrap()
             .px(12)
             .h(26)
             .rounded(6)
@@ -805,7 +812,7 @@ function renderReviewTab(view, t, candidates, prompt, bundle, layout) {
             .flex_none()
             .p(10)
             .gap(7)
-            .child(div().text_size(12).font_semibold().child("エージェント送信（明示選択・二段階確認）"))
+            .child(div().text_size(12).font_semibold().child(view.singleSendId ? "このコメントを送信" : "エージェント送信（明示選択・二段階確認）"))
             .when(candidates.length === 0, (el) =>
               el.child(
                 div()
@@ -1034,7 +1041,9 @@ function renderReviewTab(view, t, candidates, prompt, bundle, layout) {
                       .child(view.deliveryStatus.message)
                   )
                   .when(
-                    view.deliveryStatus.ok &&
+                    !view.singleSendId &&
+                      !view.deliveryStatus.singleSend &&
+                      view.deliveryStatus.ok &&
                       view.annotations.length > 0 &&
                       view.deliveryStatus.message.startsWith("送信完了"),
                     (b) =>
@@ -1081,6 +1090,15 @@ export function renderRightPanel(view, t, candidates, prompt, bundle, layout, co
       .when(active, (e) => e.font_semibold())
       .cursor_pointer()
       .on_click((_e, cx) => {
+        if (id === "review") {
+          if (typeof view.openReviewTab === "function") {
+            view.openReviewTab(cx);
+            return;
+          }
+          if (view.singleSendId) view.deliveryStatus = null;
+          view.singleSendId = null;
+          view.pendingDelivery = null;
+        }
         view.rightTab = id;
         if (layout.tier === "narrow") view.narrowPanel = id;
         cx.notify();

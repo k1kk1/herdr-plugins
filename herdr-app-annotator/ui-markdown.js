@@ -6,11 +6,12 @@
 import { div } from "gpui-kit";
 import { Editor, Scrollbar, TextView, h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
-import { clipRangeToBlock, truncateText } from "./markdown-model.js";
+import { clipRangeToBlock, truncateText, tableRowRanges } from "./markdown-model.js";
 import {
   annotationsForMarkdownBlock,
   createAnchorFromBlock,
   createAnchorFromCodeLine,
+  createAnchorFromRange,
   highlightsForMarkdownBlock,
   highlightsForMarkdownDocument,
   withAlpha,
@@ -729,6 +730,14 @@ function renderRichBlock(view, block, fileAnnotations, t, narrow) {
             .child(tv)
         )
     )
+    .when(block.kind === "table", el => el.child(h_flex().pl(narrow ? 24 : 36).gap(5).flex_wrap()
+      .children(tableRowRanges(view.mdDoc, block).map(row => div().id(`table-row-${block.id}-${row.lineNumber}`)
+        .px(6).py(2).rounded(4).text_size(10.5).text_color(t.accent).cursor_pointer()
+        .accessibility_label(`表の ${row.lineNumber} 行にコメント`).tooltip(`表の ${row.lineNumber} 行にコメント`)
+        .on_click((_e, cx) => {
+          const anchor = createAnchorFromRange(view.mdDoc, row.startOffset, row.endOffset);
+          if (anchor) view.openComposerForMarkdownAnchor(anchor, cx);
+        }).child(`+ ${row.lineNumber}行 ${truncateText(view.mdDoc.source.slice(row.startOffset, row.endOffset), 36)}`)))))
     .when(Boolean(inlineCallouts), (el) => el.child(inlineCallouts));
 }
 
@@ -928,59 +937,6 @@ export function renderMarkdownCenter(view, t, layout) {
             ],
             t
           )
-        )
-        .child(
-          h_flex()
-            .items_center()
-            .rounded(6)
-            .border_1()
-            .border_color(t.border)
-            .bg(t.background)
-            .child(
-              div()
-                .id("btn-font-dec")
-                .px(6)
-                .h(22)
-                .flex()
-                .items_center()
-                .text_size(11)
-                .text_color(view.docFontSize > 11 ? t.muted : t.dim)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_click((_e, cx) => view.adjustDocFontSize(-1, cx))
-                .child("A−")
-            )
-            .child(
-              div()
-                .id("btn-font-reset")
-                .px(5)
-                .h(22)
-                .flex()
-                .items_center()
-                .border_l(1)
-                .border_r(1)
-                .border_color(t.border)
-                .text_size(10.5)
-                .text_color(t.muted)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_click((_e, cx) => view.resetDocFontSize(cx))
-                .child(`${view.docFontSize}px`)
-            )
-            .child(
-              div()
-                .id("btn-font-inc")
-                .px(6)
-                .h(22)
-                .flex()
-                .items_center()
-                .text_size(11)
-                .text_color(view.docFontSize < 22 ? t.muted : t.dim)
-                .cursor_pointer()
-                .hover((s) => s.bg(t.hover))
-                .on_click((_e, cx) => view.adjustDocFontSize(1, cx))
-                .child("A+")
-            )
         )
         .when(view.mdViewMode === "rich", (el) =>
           el.child(
