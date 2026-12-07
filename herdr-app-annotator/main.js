@@ -25,6 +25,7 @@ import {
   focused,
   hc,
   nextCommand,
+  notify,
   panes,
   pickFiles,
   props,
@@ -116,6 +117,11 @@ import {
 } from "./workspace-state.js";
 import { agentStatusColor, renderSegmentedGroup, shortPath, verticalDivider } from "./ui-theme.js";
 import { renderDiffCenter, renderDiffFilesPanel } from "./ui-diff.js";
+import {
+  openAnnotatorTargetInVsCode,
+  resolveAnnotatorOpenTarget,
+  revealAnnotatorTargetInFinder,
+} from "./open-external.js";
 import { queuePath, parseQueue, queueContextIsCurrent, queueRemovalIntentMatches, queueDisplayItems, stageQueueIntent, queueIntentIsCurrent, currentQueueSnapshot, updateQueue, verifyReviewedPatch } from "./review-queue.js";
 import { renderMarkdownCenter, renderMarkdownLeftPanel } from "./ui-markdown.js";
 import { renderRightPanel, renderUnifiedComposer } from "./ui-sidebar.js";
@@ -879,6 +885,7 @@ export default class HerdrAnnotator extends View {
         this.mdDoc = null;
         this.mdFilePath = null;
         this.mdCanonicalFile = null;
+        this.mdMachine = null;
         this.mdIsSample = true;
         this.autoSwitchedLocKey = null;
         this.userSelectedSurface = false;
@@ -1271,6 +1278,66 @@ export default class HerdrAnnotator extends View {
     this.jumpIndex = -1;
     this.persistStore(cx);
     cx.notify();
+  }
+
+  currentSelectedDiffLine() {
+    const selection = this.diffMode === "split" ? this.normalizedSplitSelection() : this.normalizedDiffSelection();
+    if (!selection) return null;
+    const row = this.diffMode === "split" ? this.splitRows[selection.lo] : this.rows[selection.lo];
+    return row?.right?.newLine ?? row?.left?.oldLine ?? row?.newLine ?? row?.oldLine ?? null;
+  }
+
+  currentExternalOpenTarget() {
+    return resolveAnnotatorOpenTarget({
+      surface: this.surface,
+      repoRoot: this.repo?.root,
+      selectedFile: this.selectedFile,
+      selectedLine: this.currentSelectedDiffLine(),
+      mdFilePath: this.mdFilePath,
+      mdCanonicalFile: this.mdCanonicalFile,
+      mdIsSample: this.mdIsSample,
+      isRemote: this.context?.on != null || (this.surface === "markdown" && this.mdMachine != null),
+    });
+  }
+
+  openCurrentInVsCode(cx) {
+    if (checking()) return;
+    const target = this.currentExternalOpenTarget();
+    const platform = window()?.platform ?? "macos";
+    cx.spawn(async () => {
+      try {
+        if (!target.ok) throw new Error(target.error);
+        await openAnnotatorTargetInVsCode(target, { exec, platform });
+      } catch (error) {
+        try {
+          notify({
+            title: "VS Code を開けません",
+            body: String(error?.message ?? error),
+            level: "error",
+          });
+        } catch {}
+      }
+    });
+  }
+
+  revealCurrentInFinder(cx) {
+    if (checking()) return;
+    const target = this.currentExternalOpenTarget();
+    const platform = window()?.platform ?? "macos";
+    cx.spawn(async () => {
+      try {
+        if (!target.ok) throw new Error(target.error);
+        await revealAnnotatorTargetInFinder(target, { exec, platform });
+      } catch (error) {
+        try {
+          notify({
+            title: platform === "macos" ? "Finder を開けません" : "ファイルマネージャを開けません",
+            body: String(error?.message ?? error),
+            level: "error",
+          });
+        } catch {}
+      }
+    });
   }
 
   normalizedDiffSelection() {

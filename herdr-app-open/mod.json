@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Open External",
+  "focusable": true,
+  "overlay": { "kind": "popup", "width": 320, "height": 245 },
+  "palette": [
+    {
+      "title": "VS Code / Finder で開く…",
+      "command": "mod.open",
+      "args": { "name": "herdr-open" },
+      "words": "open vscode code finder reveal folder copy path 開く エディタ フォルダ パス"
+    }
+  ]
+}

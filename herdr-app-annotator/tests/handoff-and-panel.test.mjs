@@ -166,6 +166,7 @@ globalThis.__ANNOTATOR_HANDOFF_TEST_STUBS__ = {
       }
       return new Promise((resolve) => runtimeState.commandWaiters.push(resolve));
     },
+    notify: () => {},
     openOverlay: () => {},
     panes: () => runtimeState.panes,
     pickFiles: async () => [],

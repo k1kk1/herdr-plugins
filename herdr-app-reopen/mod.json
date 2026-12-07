@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "Reopen Session",
+  "focusable": true,
+  "overlay": { "kind": "dialog", "width": 0.72, "height": 0.76 },
+  "palette": [
+    {
+      "title": "閉じたセッションを開き直す…",
+      "command": "mod.open",
+      "args": { "name": "herdr-reopen" },
+      "words": "reopen undo closed session tab pane restore claude codex resume 閉じた セッション タブ 復元 再開"
+    }
+  ]
+}

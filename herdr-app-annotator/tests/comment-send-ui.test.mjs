@@ -140,6 +140,7 @@ globalThis.__ANNOTATOR_TEST_STUBS__ = {
     focused: () => runtimeState.focused,
     hc: (args) => runtimeState.hcImpl(args),
     nextCommand: async () => new Promise(() => {}),
+    notify: () => {},
     openOverlay: () => {},
     panes: () => runtimeState.panes,
     pickFiles: async () => [],

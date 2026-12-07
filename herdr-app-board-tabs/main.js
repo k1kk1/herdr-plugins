@@ -1,8 +1,17 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, appHome, readTextFile, writeTextFile, exec, focused } from "herdr";
+import { spaces, panes, terminals, agents, machines, checking, run, openOverlay, notify, home, theme, window, shared, setShared, layout, settings, nextCommand, appHome, readTextFile, writeTextFile, exec, focused } from "herdr";
+import { exists as fsExists } from "fs/promises";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
 import { handleAnnotatorRequest, parseAnnotatorReqCommand } from "./request-handler.js";
+import { runBoardOpenAction } from "./open-actions.js";
+import {
+  CLOSED_HISTORY_KEY,
+  createSnapshot,
+  diffSnapshots,
+  prependClosedEntries,
+  reopenLastClosed,
+} from "./session-history.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -55,29 +64,143 @@ export default class Tabs extends View {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    this.prevSessionSnapshot = null;
+    this.closedSeqRef = { current: 0 };
+    this.reopening = false;
     if (checking()) return;
-    cx.spawn(async () => {
+    this.prevSessionSnapshot = createSnapshot({
+      spaces: spaces(),
+      panes: panes(),
+      terminals: terminals(),
+      machines: machines(),
+    });
+    cx.spawn(async (taskCx) => {
       for (;;) {
         const cmd = await nextCommand();
+        if (checking()) continue;
         const reqId = parseAnnotatorReqCommand(cmd);
-        if (!reqId) continue;
-        cx.spawn(async () => {
-          try {
-            await handleAnnotatorRequest(reqId, {
-              appHome,
-              readTextFile,
-              writeTextFile,
-              exec,
-              focused,
-              spaces,
-              openOverlay,
-              setShared,
-              run,
-            });
-          } catch {}
-        });
+        if (reqId) {
+          taskCx.spawn(async () => {
+            if (checking()) return;
+            try {
+              await handleAnnotatorRequest(reqId, {
+                appHome,
+                readTextFile,
+                writeTextFile,
+                exec,
+                focused,
+                spaces,
+                openOverlay,
+                setShared,
+                run,
+              });
+            } catch {}
+          });
+          continue;
+        }
+        if (cmd === "open-vscode" || cmd === "open-finder" || cmd === "copy-path") {
+          const kind =
+            cmd === "open-vscode" ? "vscode" : cmd === "open-finder" ? "finder" : "copy-path";
+          const platform = window()?.platform ?? "macos";
+          taskCx.spawn(async (actionCx) => {
+            if (checking()) return;
+            try {
+              await runBoardOpenAction(kind, {
+                spaces,
+                panes,
+                focused,
+                exec: (c, a, o) =>
+                  checking()
+                    ? Promise.resolve({ code: 1, stdout: "", stderr: "checking" })
+                    : exec(c, a, o),
+                writeClipboard:
+                  typeof actionCx?.write_to_clipboard === "function"
+                    ? (text) => {
+                        if (!checking()) actionCx.write_to_clipboard(text);
+                      }
+                    : null,
+                notify: (payload) => {
+                  if (!checking()) notify(payload);
+                },
+                platform,
+                homeDir: home,
+              });
+            } catch {}
+          });
+          continue;
+        }
+        if (cmd === "reopen-last") {
+          if (this.reopening) continue;
+          this.reopening = true;
+          taskCx.spawn(async (reopenCx) => {
+            try {
+              if (checking()) return;
+              await reopenLastClosed({
+                shared,
+                setShared: (k, v) => {
+                  if (!checking()) setShared(k, v);
+                },
+                spaces,
+                panes,
+                terminals,
+                agents,
+                focused,
+                run: (name, args) => {
+                  if (!checking()) run(name, args);
+                },
+                exec: (c, a, o) =>
+                  checking()
+                    ? Promise.resolve({ code: 1, stdout: "", stderr: "checking" })
+                    : exec(c, a, o),
+                home,
+                notify: (payload) => {
+                  if (!checking()) notify(payload);
+                },
+                sleep: (ms) => reopenCx.sleep(ms),
+                checkPathExists: (p) => fsExists(p),
+              });
+            } catch {
+            } finally {
+              this.reopening = false;
+            }
+          });
+          continue;
+        }
+        if (cmd === "open-picker") {
+          if (!checking()) openOverlay({ mod: "herdr-open", kind: "popup", width: 320, height: 245 });
+          continue;
+        }
+        if (cmd === "reopen-picker") {
+          if (!checking()) openOverlay({ mod: "herdr-reopen", kind: "dialog", width: 0.72, height: 0.76 });
+          continue;
+        }
       }
     });
+  }
+
+  trackSessionHistory(allSpaces, allPanes) {
+    if (checking()) return;
+    const allMachines = machines();
+    const curr = createSnapshot({
+      spaces: allSpaces,
+      panes: allPanes,
+      terminals: terminals(),
+      machines: allMachines,
+    });
+    if (this.prevSessionSnapshot) {
+      const newClosures = diffSnapshots(this.prevSessionSnapshot, curr, {
+        now: Date.now(),
+        machinesList: allMachines,
+        seqRef: this.closedSeqRef,
+      });
+      if (newClosures.length > 0) {
+        const merged = prependClosedEntries(shared(CLOSED_HISTORY_KEY), newClosures);
+        if (merged.changed && !checking()) {
+          setShared(CLOSED_HISTORY_KEY, merged.history);
+        }
+      }
+    }
+    this.prevSessionSnapshot = curr;
   }
 
   savePanel(space, value) {
@@ -175,11 +298,13 @@ export default class Tabs extends View {
 
   render(cx) {
     const t = theme();
-    const space = spaces().find(p => p.active);
+    const allSpaces = spaces();
+    const space = allSpaces.find(p => p.active);
     const shown = space?.tabs ?? [];
     const active = shown.findIndex(tab => tab.active);
     const selected = shown[active]?.id;
     const allPanes = panes();
+    this.trackSessionHistory(allSpaces, allPanes);
     const root = layout(), sidebar = findNode(root, SIDEBAR.id), w = window();
     rememberWidth(root, sidebar);
     this.syncSidebar(sidebar);
@@ -205,7 +330,9 @@ export default class Tabs extends View {
     const left = Math.max(compact ? 4 : 11, lightsPadding);
     const right = compact ? 4 : 12;
     const captionWidth = w?.buttons && compact ? 3 * 20 + 2 * 4 : captions;
-    const tabRoom = rowWidth - left - right - restore - captionWidth - 28;
+    const showUtilities = !compact;
+    const utilityWidth = showUtilities ? 60 : 0;
+    const tabRoom = rowWidth - left - right - restore - captionWidth - 28 - utilityWidth;
     // Keep room for the active tab before giving any of it to the panels.
     const panelWidths = (enabled.includes("files") ? 64 : 0) + (enabled.includes("changes") ? 86 : 0) + 160;
     const iconWidths = enabled.filter(panel => panel === "files" || panel === "changes" || panel === "agent-board-panel" || panel === "annotator-panel").length * 32;
@@ -296,6 +423,13 @@ export default class Tabs extends View {
         .child(button("tab-new", svg("mods/workspace-chrome/plus.svg").size(15), "New tab", () => openOverlay({ mod: "new-menu", kind: "popup", width: 250, height: 512 }))))
       .child(div().flex_1())
       .child(h_flex().h(TAB_HEIGHT).self_end().flex_none().items_center()
+        .when(showUtilities, el => el.child(h_flex().items_center().gap(2).mr(2).flex_none()
+          .child(button("btn-reopen-session", svg("mods/board-tabs/icon-reopen.svg").size(14), "閉じたセッションを開き直す", () => {
+            if (!checking()) openOverlay({ mod: "herdr-reopen", kind: "dialog", width: 0.72, height: 0.76 });
+          }))
+          .child(button("btn-open-external", svg("mods/board-tabs/icon-open.svg").size(14), "VS Code / Finder で開く", () => {
+            if (!checking()) openOverlay({ mod: "herdr-open", kind: "popup", width: 320, height: 245 });
+          }))))
         .when(panelIcons && enabled.includes("files"), el => el.child(panelButton("files", "Files", "mods/files/file.svg")))
         .when(panelIcons && enabled.includes("changes"), el => el.child(panelButton("changes", "Changes", "mods/changes/changes.svg")))
         .when(panelIcons, el => el.child(panelButton("agent-board-panel", "Board", "mods/board-tabs/icon-board.svg")))

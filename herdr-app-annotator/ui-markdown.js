@@ -1183,6 +1183,9 @@ export function renderMarkdownCenter(view, t, layout) {
               t
             )
           )
+          .when(Boolean(view.currentExternalOpenTarget()?.ok), el => el
+            .child(pillButton("btn-md-open-vscode", "VS Code で開く", false, t, (_e, cx) => { view.mdMenuOpen = false; view.openCurrentInVsCode(cx); cx.notify(); }, { compact: true }))
+            .child(pillButton("btn-md-open-finder", "Finder で表示", false, t, (_e, cx) => { view.mdMenuOpen = false; view.revealCurrentInFinder(cx); cx.notify(); }, { compact: true })))
           .when(view.mdViewMode === "rich", (inlineEl) =>
             inlineEl.child(
               pillButton(

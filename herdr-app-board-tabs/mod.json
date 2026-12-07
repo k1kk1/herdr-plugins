@@ -1,1 +1,26 @@
-{ "place": "none", "title": "Sheet tabs" }
+{
+  "place": "none",
+  "title": "Sheet tabs",
+  "palette": [
+    {
+      "title": "VS Code で開く（現在のフォルダ）",
+      "command": "board-tabs.open-vscode",
+      "words": "open vscode code editor フォルダ 開く"
+    },
+    {
+      "title": "Finder で表示（現在のフォルダ）",
+      "command": "board-tabs.open-finder",
+      "words": "open finder reveal folder フォルダ 表示"
+    },
+    {
+      "title": "パスをコピー（現在のフォルダ）",
+      "command": "board-tabs.copy-path",
+      "words": "copy path clipboard パス コピー"
+    },
+    {
+      "title": "直前に閉じたセッションを開き直す",
+      "command": "board-tabs.reopen-last",
+      "words": "reopen undo closed tab pane session restore 閉じた タブ セッション 復元 開き直す"
+    }
+  ]
+}
