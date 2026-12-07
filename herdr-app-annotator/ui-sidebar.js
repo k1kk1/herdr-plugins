@@ -232,8 +232,11 @@ function renderAnnotationsTab(view, t, layout, counts, renderComposerHere) {
         .gap(6)
         .border_b(1)
         .border_color(t.border)
-        .child(div().text_size(11).text_color(t.muted).child("全体コメント（任意）"))
-        .child(
+        .child(div().id("toggle-summary").text_size(11).text_color(t.accent).cursor_pointer()
+          .accessibility_label(view.summaryOpen ? "全体コメントを閉じる" : "全体コメントを開く")
+          .on_click((_e, cx) => { view.summaryOpen = !view.summaryOpen; cx.notify(); })
+          .child(view.summaryOpen || view.summary ? "▾ 全体コメント" : "+ 全体コメント"))
+        .when(view.summaryOpen || Boolean(view.summary), el => el.child(
           div()
             .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
             .w_full()
@@ -248,7 +251,7 @@ function renderAnnotationsTab(view, t, layout, counts, renderComposerHere) {
                 .text_size(12)
                 .text_color(t.foreground)
             )
-        )
+        ))
         .child(
           h_flex()
             .gap(4)

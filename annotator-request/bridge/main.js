@@ -1,6 +1,7 @@
 import { View, div } from 'gpui-kit';
-import { props, shared, setShared, openOverlay, run, writeTextFile, checking, focused, spaces } from 'herdr';
+import { props, shared, setShared, openOverlay, run, writeTextFile, readTextFile, appHome, exec, checking, focused, spaces } from 'herdr';
 import { validateRequest, requireLocalSpace, sharedKey, resultEnvelope, annotatorProps } from './protocol.js';
+import { enqueue } from './queue.js';
 
 export default class AnnotatorRequestBridge extends View {
   init(initial, cx) {
@@ -23,6 +24,19 @@ export default class AnnotatorRequestBridge extends View {
       try {
         this.spaceId = requireLocalSpace(focused(), spaces());
         const r = this.request;
+        if (r.action === 'enqueue') {
+          this.writing = true;
+          cx.spawn(async cx => {
+            try {
+              const valid = () => { try { return requireLocalSpace(focused(), spaces()) === this.spaceId; } catch { return false; } };
+              const result = await enqueue({root:r.repoRoot,file:r.queueFile,exec,read:readTextFile,write:writeTextFile,home:appHome(),valid});
+              await writeTextFile(r.resultPath, JSON.stringify({version:1,requestId:r.id,outcome:'queued',...result}), null);
+              this.done = true;
+            } catch (e) { this.writing = false; reject(e, cx); return; }
+            this.writing = false; cx.notify();
+          });
+          return;
+        }
         const reviewProps = annotatorProps(r);
         if (r.presentation === 'popup') openOverlay({ mod: 'herdr-annotator', kind: 'dialog', width: 0.92, height: 0.9, props: reviewProps });
         else run('pane.split', { direction: r.presentation, mod: 'herdr-annotator', props: reviewProps });

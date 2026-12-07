@@ -6,6 +6,8 @@ Herdr の `on: null` は現在の Space のマシンにフォールバックす�
 
 ## 開発用の実行
 
+ローカル Space を選択した状態で `node /path/to/annotator-request/request.mjs --cwd /path/to/repo --enqueue --file src/file.js` とすると、その追跡済みテキスト差分を待ちキューに追加します。追加の結果はレビュー完了や承認を意味しません。未追跡・バイナリ・大きな差分や Space 切替時は拒否します。
+
 試験には Herdr App、Node.js、ローカル Git リポジトリが必要です。`herdr-app-annotator` を `mods/herdr-annotator`、`bridge` を `mods/annotator-request-bridge` に配置し、ローカル Space を選択します。このプログラムはインストールや設定変更をしません。
 
 ```sh

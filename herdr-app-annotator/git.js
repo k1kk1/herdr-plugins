@@ -201,6 +201,7 @@ export async function loadFileDiff({
 
   return {
     rows: parseUnifiedDiff(res.stdout, { binary: file.binary }),
+    rawPatch: res.stdout,
     addedLines: file.add ?? 0,
     binary: Boolean(file.binary),
   };

@@ -6,13 +6,28 @@ import { tmpdir } from 'node:os';
 import { parseArgs, requestReview } from '../request.mjs';
 import { annotatorProps, resultEnvelope, requireLocalSpace } from '../bridge/protocol.js';
 import { reviewEvidence } from '../../herdr-app-annotator/review-evidence.js';
+import { enqueue, queuePath as bridgeQueuePath } from '../bridge/queue.js';
+import { queuePath as annotatorQueuePath } from '../../herdr-app-annotator/review-queue.js';
 
 test('arguments and local Space validation', () => {
+  assert.equal(parseArgs(['--enqueue', '--file', 'a.js']).enqueue, true);
   assert.equal(parseArgs(['--presentation', 'down', '--timeout', '5']).timeout, 5);
   assert.throws(() => parseArgs(['--timeout', '0']));
   assert.equal(requireLocalSpace({ space: 's1' }, [{ id: 's1', active: true, machine: null }]), 's1');
   assert.throws(() => requireLocalSpace({ space: 's1' }, [{ id: 's1', active: true, machine: 'remote' }]));
   assert.throws(() => requireLocalSpace({ space: 's1' }, [{ id: 's1', active: true }]));
+});
+
+test('bridge enqueues a literal local diff using the same CAS path and rejects context changes', async () => {
+  const root = '/repo'; let raw = null, calls = 0, valid = true;
+  assert.equal(bridgeQueuePath('/home', root), annotatorQueuePath('/home', root));
+  const opts = {root,file:'a.js',home:'/home',valid:()=>valid,read:async()=>raw,
+    write:async (_path,next,expected)=>{assert.equal(raw,expected);raw=next;},
+    exec:async (_cmd, argv, options)=>{assert.equal(Object.hasOwn(options,'on'),false);calls++;return {code:0,stdout:argv.includes('rev-parse') ? root+'\n' : 'diff --git a/a b/a\n@@ -1 +1 @@\n-a\n+b\n'};}};
+  assert.equal((await enqueue(opts)).changed,true);
+  assert.equal((await enqueue(opts)).changed,false);
+  assert.equal(JSON.parse(raw).items[0].path,'a.js');
+  valid = false; await assert.rejects(enqueue(opts), /Space/); assert.equal(calls,4);
 });
 function bundleFor(r) {
   const key = JSON.stringify([r.repoRoot, null]);

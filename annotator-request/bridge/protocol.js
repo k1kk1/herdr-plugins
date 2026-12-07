@@ -1,7 +1,10 @@
 // Request-specific shared key and payload validation. No filesystem or network access.
+import { validFile } from './queue.js';
 export function validateRequest(r) {
   if (!r || typeof r !== 'object' || !/^[a-f0-9]{48}$/.test(r.id ?? '')) throw Error('invalid request id');
   if (typeof r.repoRoot !== 'string' || !r.repoRoot.startsWith('/')) throw Error('absolute repository path required');
+  if (r.action != null && r.action !== 'enqueue') throw Error('invalid action');
+  if (r.action === 'enqueue' && !validFile(r.queueFile)) throw Error('invalid queue file');
   if (!['diff', 'markdown'].includes(r.surface)) throw Error('invalid surface');
   if (r.surface === 'markdown' && (typeof r.file !== 'string' || !r.file.startsWith('/'))) throw Error('absolute markdown path required');
   if (!['popup', 'right', 'down'].includes(r.presentation)) throw Error('invalid presentation');

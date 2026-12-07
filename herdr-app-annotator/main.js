@@ -113,6 +113,7 @@ import {
 } from "./workspace-state.js";
 import { renderSegmentedGroup, shortPath, verticalDivider } from "./ui-theme.js";
 import { renderDiffCenter, renderDiffFilesPanel } from "./ui-diff.js";
+import { queuePath, parseQueue, queueContextIsCurrent, queueRemovalIntentMatches, queueDisplayItems, stageQueueIntent, queueIntentIsCurrent, currentQueueSnapshot, updateQueue, verifyReviewedPatch } from "./review-queue.js";
 import { renderMarkdownCenter, renderMarkdownLeftPanel } from "./ui-markdown.js";
 import { renderRightPanel, renderUnifiedComposer } from "./ui-sidebar.js";
 
@@ -161,6 +162,15 @@ export default class HerdrAnnotator extends View {
     // Diff workspace state
     this.scope = "head";
     this.diffMode = "unified";
+    this.displayedPatch = null;
+    this.queueItems = [];
+    this.queueIntent = null;
+    this.queueRemoveIntent = null;
+    this.queueGeneration = 0;
+    this.queueBusy = false;
+    this.queueDisplayContext = null;
+    this.queueError = null;
+    this.queueLoadSeq = 0;
     this.context = null;
     this.lastKnownLocation = null;
     this.repo = null;
@@ -238,6 +248,7 @@ export default class HerdrAnnotator extends View {
 
     this.annSurfaceFilter = "all";
     this.annStatusFilter = "all";
+    this.summaryOpen = false;
     this.rightTab =
       this.initialProps.rightTab === "review" ? "review" : "annotations";
     this.leftDrawerOpen = false;
@@ -616,6 +627,7 @@ export default class HerdrAnnotator extends View {
         cx.notify(); return;
       }
       const ledger = mergeStoreStates(loaded, { deliveryLedger: this.deliveryController.getLedger() }).deliveryLedger;
+      this.invalidateQueueRemoval();
       this.store = store;
       this.annotations = loaded.annotations;
       this.summary = loaded.summary;
@@ -686,6 +698,7 @@ export default class HerdrAnnotator extends View {
       writeTextFile,
       fallbackStorage: resolveNativeLocalStorage(),
     });
+    this.invalidateQueueRemoval();
     this.store = store;
     this.storeRepoRoot = targetRoot;
     this.storeSource = "loading";
@@ -750,8 +763,15 @@ export default class HerdrAnnotator extends View {
     if (switching) {
       const locationChanged = this.context && this.context.locKey !== locKey;
       // Do not abandon edits waiting for the original repository to finish loading.
+      this.invalidateQueueRemoval();
       if (shouldDeferLocationChange(this.context?.locKey, locKey, this.pendingStoreSave, this.storeReady, this.storeSavesInFlight, this.storeSaveFailed, this.delivering)) return;
       if (locationChanged) {
+        this.queueLoadSeq += 1;
+        this.queueItems = [];
+        this.queueIntent = null;
+        this.queueDisplayContext = null;
+        this.queueError = null;
+        if (this.fileFilter === "queue") this.fileFilter = "all";
         this.store = null;
         this.storeRepoRoot = null;
         this.storeReady = false;
@@ -805,6 +825,7 @@ export default class HerdrAnnotator extends View {
         });
         if (this.context !== context) return;
 
+        if (this.repo?.root !== snapshot.root) this.invalidateQueueRemoval();
         this.repo = snapshot;
         this.error = snapshot.error;
         this.files = snapshot.files;
@@ -863,6 +884,150 @@ export default class HerdrAnnotator extends View {
     });
   }
 
+  queueContext() {
+    const loc = this.currentLocation();
+    const space = spaces().find(item => item.id === loc.spaceId);
+    return { root: this.repo?.isGitRepo ? this.repo.root : null,
+      locKey: JSON.stringify([loc.cwd, loc.on]), spaceId: loc.spaceId,
+      machine: loc.on, spaceMachine: space?.machine, active: space?.active };
+  }
+
+  stageQueueSelection(cx) {
+    try {
+      const context = this.queueContext();
+      if (this.context?.locKey !== context.locKey || this.loading || this.diffLoading || this.diffError ||
+          this.diffLoadedKey !== JSON.stringify([context.locKey, this.scope, this.selectedFile])) {
+        throw Error('選択中の差分を確認できません');
+      }
+      this.queueIntent = stageQueueIntent(context, this.selectedFile, this.scope, this.files);
+      this.queueError = null;
+    } catch (error) {
+      this.queueIntent = null;
+      this.queueError = String(error?.message ?? error);
+    }
+    cx.notify();
+  }
+
+  hasCurrentQueueIntent() {
+    return queueIntentIsCurrent(this.queueIntent, this.queueContext(), this.selectedFile, this.scope, this.files);
+  }
+
+  addStagedQueueSelection(cx) {
+    if (this.queueBusy || !this.hasCurrentQueueIntent() || checking()) return;
+    const intent = this.queueIntent;
+    const isCurrent = () => this.queueIntent === intent && this.hasCurrentQueueIntent() &&
+      this.context?.locKey === intent.context.locKey;
+    this.queueBusy = true;
+    this.queueError = null;
+    cx.spawn(async cx => {
+      try {
+        const root = intent.context.root;
+        const resolved = await exec('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], { cwd: root, timeout: 15000 });
+        if (resolved.code !== 0 || resolved.stdout.trim() !== root || !isCurrent()) throw Error('ローカルのリポジトリを確認できません');
+        const snapshot = await currentQueueSnapshot({ exec, root, file: intent.file, machine: null, localSpace: true });
+        if (!snapshot || !isCurrent()) throw Error('差分または作業場所が変更されました');
+        await updateQueue({ read: readTextFile, write: async (...args) => {
+          if (!isCurrent()) throw Error('作業場所が変更されました');
+          return writeTextFile(...args);
+        }, path: queuePath(appHome(), root), root, action: 'add', file: intent.file, snapshot });
+        if (isCurrent()) { this.queueIntent = null; this.loadQueueList(cx); }
+      } catch (error) { if (isCurrent()) this.queueError = String(error?.message ?? error); }
+      finally { this.queueBusy = false; cx.notify(); }
+    });
+  }
+
+  markQueueReviewed(cx) {
+    if (checking() || this.queueBusy) return;
+    const context = this.queueContext();
+    const file = this.selectedFile;
+    const displayed = this.displayedPatch;
+    const mode = this.diffMode;
+    const item = this.queueItems.find(entry => entry.path === file);
+    const key = JSON.stringify([context.locKey, 'head', file]);
+    const isCurrent = () => queueContextIsCurrent(context, this.queueContext()) &&
+      this.context?.locKey === context.locKey && this.scope === 'head' && this.selectedFile === file &&
+      !this.loading && !this.diffLoading && !this.diffError && this.diffLoadedKey === key && this.displayedPatch === displayed && this.diffMode === mode;
+    if (!item || !isCurrent()) { this.queueError = '表示中のキュー差分を確認できません'; cx.notify(); return; }
+    this.queueBusy = true; this.queueError = null;
+    cx.spawn(async cx => {
+      try {
+        const root = context.root;
+        const resolved = await exec('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], { cwd: root, timeout: 15000 });
+        if (resolved.code !== 0 || resolved.stdout.trim() !== root || !isCurrent()) throw Error('ローカルの対象を確認できません');
+        const latest = await currentQueueSnapshot({ exec, root, file, machine: null, localSpace: true });
+        if (!isCurrent()) throw Error('表示対象が変わりました');
+        verifyReviewedPatch(displayed, item.snapshot, latest, mode);
+        await updateQueue({ read: readTextFile, write: async (...args) => {
+          if (!isCurrent()) throw Error('表示対象が変わりました');
+          return writeTextFile(...args);
+        }, path: queuePath(appHome(), root), root, action: 'done', file, snapshot: item.snapshot });
+        if (isCurrent()) this.loadQueueList(cx);
+      } catch (error) { if (isCurrent()) this.queueError = String(error?.message ?? error); }
+      finally { this.queueBusy = false; cx.notify(); }
+    });
+  }
+
+  invalidateQueueRemoval() {
+    this.queueGeneration += 1;
+    this.queueRemoveIntent = null;
+  }
+
+  removeQueueItem(file, cx) {
+    if (checking() || this.queueBusy) return;
+    const context = this.queueContext();
+    const item = this.queueItems.find(entry => entry.path === file);
+    if (!item || !queueContextIsCurrent(this.queueDisplayContext, context)) {
+      this.queueError = '待ち一覧を再読み込みしてください'; cx.notify(); return;
+    }
+    const matches = () => queueRemovalIntentMatches(this.queueRemoveIntent, this.queueContext(), file, item.snapshot, this.queueGeneration) &&
+      this.queueRemoveIntent.contextRef === this.context && this.queueRemoveIntent.storeRef === this.store;
+    if (!matches()) {
+      this.queueRemoveIntent = { file, snapshot: item.snapshot, context, generation: this.queueGeneration,
+        contextRef: this.context, storeRef: this.store };
+      this.queueError = '確認済みにはせず待ちから外します。もう一度「待ちから削除」を押してください'; cx.notify(); return;
+    }
+    const intent = this.queueRemoveIntent;
+    const valid = () => this.queueRemoveIntent === intent && matches() &&
+      queueContextIsCurrent(this.queueDisplayContext, this.queueContext());
+    this.queueBusy = true;
+    cx.spawn(async cx => {
+      try {
+        await updateQueue({ read: readTextFile, write: async (...args) => {
+          if (!valid()) throw Error('作業場所が変更されました');
+          return writeTextFile(...args);
+        }, path: queuePath(appHome(), context.root), root: context.root, action: 'remove', file, snapshot: intent.snapshot });
+        if (valid()) { this.queueRemoveIntent = null; this.queueError = null; this.loadQueueList(cx); }
+      } catch (error) { if (valid()) this.queueError = String(error?.message ?? error); }
+      finally { this.queueBusy = false; cx.notify(); }
+    });
+  }
+
+  loadQueueList(cx) {
+    if (checking()) return;
+    this.invalidateQueueRemoval();
+    const expected = this.queueContext();
+    const seq = ++this.queueLoadSeq;
+    this.queueItems = [];
+    this.queueDisplayContext = null;
+    if (!queueContextIsCurrent(expected, expected) || this.context?.locKey !== expected.locKey) {
+      this.queueItems = []; this.queueError = "ローカルのリポジトリを確認できません"; cx.notify(); return;
+    }
+    this.queueError = null;
+    cx.spawn(async cx => {
+      try {
+        const raw = await readTextFile(queuePath(appHome(), expected.root));
+        const items = parseQueue(raw, expected.root).items;
+        if (seq !== this.queueLoadSeq || !queueContextIsCurrent(expected, this.queueContext()) || this.context?.locKey !== expected.locKey) return;
+        this.queueItems = items;
+        this.queueDisplayContext = expected;
+      } catch (error) {
+        if (seq !== this.queueLoadSeq || !queueContextIsCurrent(expected, this.queueContext())) return;
+        this.queueItems = []; this.queueError = String(error?.message ?? error);
+      }
+      cx.notify();
+    });
+  }
+
   async fetchSelectedDiff(path, context) {
     const file = this.files.find((f) => f.path === path);
     if (!file || !this.repo?.root) {
@@ -871,6 +1036,7 @@ export default class HerdrAnnotator extends View {
     }
     this.diffLoading = true;
     this.diffLoadedKey = null;
+    this.displayedPatch = null;
     this.diffError = null;
     const scope = this.scope;
     try {
@@ -885,6 +1051,7 @@ export default class HerdrAnnotator extends View {
       });
       if (this.context !== context || this.selectedFile !== path) return;
       this.setDiffRows(result.rows);
+      this.displayedPatch = result.rawPatch ?? null;
       if (!result.readFailed && this.scope === scope) this.diffLoadedKey = JSON.stringify([context.locKey, scope, path]);
     } catch (e) {
       if (this.context === context && this.selectedFile === path) {
@@ -1898,16 +2065,6 @@ export default class HerdrAnnotator extends View {
           .gap(6)
           .items_center()
           .child(div().font_semibold().text_size(compact ? 13 : 13.5).text_color(t.accent).child("◆ Annotator"))
-          .child(
-            div()
-              .px(5)
-              .py(1)
-              .rounded(4)
-              .bg(t.raised)
-              .text_size(10)
-              .text_color(t.muted)
-              .child(presentation.mode === "popup" ? "Popup" : "Pane")
-          )
       )
       .child(
         div()
@@ -1947,6 +2104,8 @@ export default class HerdrAnnotator extends View {
       .child(
         div()
           .id("btn-header-refresh")
+          .accessibility_label("差分を再読込")
+          .tooltip("差分を再読込")
           .px(8)
           .h(24)
           .rounded(5)
@@ -1959,7 +2118,7 @@ export default class HerdrAnnotator extends View {
           .cursor_pointer()
           .hover((s) => s.bg(t.hover))
           .on_click((_e, cx) => this.refresh(cx, true))
-          .child(this.loading ? "読込…" : "再読込")
+          .child(this.loading ? "…" : "↻")
       )
       .when(presentation.mode === "popup", (el) =>
         el
@@ -2132,7 +2291,10 @@ export default class HerdrAnnotator extends View {
     const counts = countAnnotationsBySurface(this.annotations);
 
     const visibleFiles =
-      this.fileFilter === "annotated"
+      this.fileFilter === "queue"
+        ? queueDisplayItems(queueContextIsCurrent(this.queueDisplayContext, this.queueContext()) ? this.queueItems : [], this.files).map(item =>
+            this.files.find(file => file.path === item.path) ?? { path: item.path, status: "?", queueUnavailable: true })
+        : this.fileFilter === "annotated"
         ? this.files.filter((f) => (annCounts[f.path] ?? 0) > 0)
         : this.files;
 

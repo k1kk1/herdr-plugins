@@ -63,7 +63,14 @@ export function renderDiffFilesPanel(view, t, visibleFiles, annCounts, compact =
             }
           )
         )
+        .child(pill("diff-filter-queue", "待ち", view.fileFilter === "queue", (_e, cx) => {
+          view.fileFilter = "queue";
+          view.loadQueueList(cx);
+          cx.notify();
+        }))
     )
+    .when(view.fileFilter === "queue", el => el.child(div().px(10).py(4).text_size(10.5)
+      .text_color(t.muted).child("待ち一覧")))
     .when(Boolean(view.repo?.limited), (el) =>
       el.child(
         div().px(10).py(4).text_size(10.5).text_color(t.ansi3).child("先頭 1,000 ファイルを表示中")
@@ -103,7 +110,7 @@ export function renderDiffFilesPanel(view, t, visibleFiles, annCounts, compact =
                       .bg(active ? t.selected : t.surface)
                       .hover((s) => s.bg(active ? t.selected : t.hover))
                       .cursor_pointer()
-                      .on_click((_e, cx) => view.selectDiffFile(f.path, cx))
+                      .on_click((_e, cx) => { if (!f.queueUnavailable) view.selectDiffFile(f.path, cx); })
                       .child(
                         div()
                           .w(12)
@@ -113,6 +120,7 @@ export function renderDiffFilesPanel(view, t, visibleFiles, annCounts, compact =
                           .text_color(statusColor(t, f.status))
                           .child(f.status)
                       )
+                      .when(Boolean(f.queueUnavailable), el => el.child(div().text_size(10).text_color(t.ansi3).child("表示対象外")))
                       .child(
                         h_flex()
                           .flex_1()
@@ -120,7 +128,13 @@ export function renderDiffFilesPanel(view, t, visibleFiles, annCounts, compact =
                           .child(div().text_size(11.5).text_color(t.dim).truncate().child(dir))
                           .child(div().text_size(12).font_medium().truncate().child(name))
                       )
-                      .when(isMd, (e) =>
+                      .when(view.fileFilter === "queue", el => el.child(div().id(`queue-remove-${f.path}`)
+                        .px(4).text_size(10).text_color(t.ansi3).cursor_pointer()
+                        .accessibility_label("待ちから削除").tooltip("待ちから削除（確認後）")
+                        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                        .on_click((_e, cx) => { cx.stop_propagation(); view.removeQueueItem(f.path, cx); })
+                        .child(view.queueRemoveIntent?.file === f.path ? "削除?" : "×")))
+                      .when(isMd && !f.queueUnavailable, (e) =>
                         e.child(
                           div()
                             .id(`diff-open-md-${f.path}`)
@@ -171,6 +185,8 @@ export function renderDiffFilesPanel(view, t, visibleFiles, annCounts, compact =
                         view.error ||
                           (view.loading
                             ? "差分を読み込み中…"
+                            : view.fileFilter === "queue"
+                              ? "待ちの項目はありません"
                             : view.fileFilter === "annotated"
                               ? "注釈付きのファイルはありません"
                               : "この範囲に変更はありません")
@@ -511,6 +527,11 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
           )
         )
         .child(renderSegmentedGroup(scopeItems, t))
+        .when(Boolean(view.selectedFile), el => el.child(div().id("queue-stage-selection")
+          .px(8).h(22).rounded(5).border_1().border_color(t.border).bg(t.raised)
+          .accessibility_label("待ち登録を準備").tooltip("選択中の差分を待ちに追加")
+          .text_size(11).cursor_pointer().on_click((_e, cx) => view.stageQueueSelection(cx))
+          .child("＋待ち")))
         .child(
           div()
             .flex_1()
@@ -603,6 +624,7 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
             .child(
               div()
                 .id("toggle-range-mode")
+                .accessibility_label("範囲選択")
                 .px(7)
                 .h(22)
                 .rounded(5)
@@ -621,11 +643,12 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
                   view.rangeMode = !view.rangeMode;
                   cx.notify();
                 })
-                .child(view.rangeMode ? "範囲:ON" : "範囲")
+                .child(view.rangeMode ? "☑" : "☐")
             )
             .child(
               div()
                 .id("annotate-whole-file")
+                .accessibility_label("ファイルに注釈").tooltip("ファイル全体に注釈")
                 .px(7)
                 .h(22)
                 .rounded(5)
@@ -638,10 +661,17 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
                 .cursor_pointer()
                 .hover((s) => s.bg(t.hover))
                 .on_click((_e, cx) => view.openComposerForWholeFile(cx))
-                .child("ファイル注釈")
+                .child("✎")
             )
         )
     )
+    .when(view.hasCurrentQueueIntent(), el => el.child(div().id("queue-add-confirm").px(10).py(4)
+      .text_size(11).text_color(t.accent).cursor_pointer().on_click((_e, cx) => view.addStagedQueueSelection(cx))
+      .child(view.queueBusy ? "登録中…" : "この差分を待ちに追加")))
+    .when(view.fileFilter === "queue" && view.queueItems.some(item => item.path === view.selectedFile), el =>
+      el.child(div().id("queue-reviewed").px(10).py(4).text_size(11).text_color(t.accent).cursor_pointer()
+        .on_click((_e, cx) => view.markQueueReviewed(cx)).child(view.queueBusy ? "検証中…" : "この差分を確認済み")))
+    .when(Boolean(view.queueError), el => el.child(div().px(10).py(4).text_size(11).text_color(t.ansi3).child(view.queueError)))
     .when(isSplit && layout.tier === "narrow", (el) =>
       el.child(
         h_flex()
