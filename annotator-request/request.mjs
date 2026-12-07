@@ -12,12 +12,13 @@ import { validateRequest, resultEnvelope, annotatorProps } from './bridge/protoc
 const execFileAsync = promisify(execFile);
 
 export function parseArgs(args) {
-  const result = { presentation: 'popup', timeout: 1800, file: null, cwd: process.cwd() };
+  const result = { presentation: 'panel', presentationExplicit: false, timeout: 1800, file: null, cwd: process.cwd() };
   for (let i = 0; i < args.length; i++) {
     const key = args[i];
     if (key === '--enqueue') { result.enqueue = true; continue; }
     if (!['--file', '--cwd', '--presentation', '--timeout'].includes(key) || i + 1 >= args.length) throw Error(`unknown or incomplete option: ${key}`);
     result[key.slice(2)] = args[++i];
+    if (key === '--presentation') result.presentationExplicit = true;
   }
   result.timeout = Number(result.timeout);
   if (!Number.isInteger(result.timeout) || result.timeout < 1 || result.timeout > 86400) throw Error('timeout must be 1..86400 seconds');
@@ -281,11 +282,11 @@ export async function requestReview(options, dependencies = {}) {
 
     let bridgeAckPath = null;
     if (!acked && earlyResultRaw === null) {
-      if (!options.enqueue && options.presentation === 'panel') {
+      if (!options.enqueue && options.presentation === 'panel' && options.presentationExplicit !== false) {
         throw Error('現在のレイアウトは右パネル起動 (--presentation panel) に対応していません（常駐 board-tabs が応答しませんでした）');
       }
       bridgeAckPath = path.join(sessionDir, 'bridge-ack.json');
-      const bridgeRequest = validateRequest({ ...request, bridgeAckPath });
+      const bridgeRequest = validateRequest({ ...request, presentation: request.presentation === 'panel' ? 'popup' : request.presentation, bridgeAckPath });
       const splitRes = await invoke(['do', 'pane.split', JSON.stringify({ direction: 'right', mod: 'annotator-request-bridge', props: bridgeRequest })]);
       bridgePaneId = extractPaneId(splitRes);
       throwIfAborted();

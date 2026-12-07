@@ -222,3 +222,30 @@ export function footerHint({ host, split, showDetail, bySpace, spaceFilter, comp
     : ["↑↓ / j k 選択", "Tab 詳細", "Enter・クリック 移動", "v 表示切替", "r 再読込", tail]
   ).filter(Boolean).join("  ");
 }
+
+/** Find a node by `id` in a Herdr layout tree (cycle-safe). */
+export function findLayoutNode(node, id, seen = new Set()) {
+  if (!node || typeof node !== "object" || seen.has(node)) return null;
+  seen.add(node);
+  if (node.id === id) return node;
+  const children = Array.isArray(node.children) ? node.children : [];
+  for (const child of children) {
+    const found = findLayoutNode(child, id, seen);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** True when the layout's right-side panel (`id === "panel"`) exists and is visible. */
+export function isRightPanelOpen(layoutRoot) {
+  const panel = findLayoutNode(layoutRoot, "panel");
+  return Boolean(panel && !panel.hidden);
+}
+
+/** True when a floating drawer on the right edge overlaps an open right panel. */
+export function shouldHideDrawerForPanel(layoutRoot, place) {
+  const vertical = place?.vertical ?? true;
+  const rightEdge = (place?.edge ?? "right") === "right";
+  if (!vertical || !rightEdge) return false;
+  return isRightPanelOpen(layoutRoot);
+}

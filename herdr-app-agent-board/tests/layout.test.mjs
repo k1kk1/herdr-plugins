@@ -14,6 +14,9 @@ import {
   layoutMetrics,
   resolveKeyAction,
   footerHint,
+  findLayoutNode,
+  isRightPanelOpen,
+  shouldHideDrawerForPanel,
 } from "../layout.js";
 
 test("hostKind distinguishes drawer, overlay, and split pane", () => {
@@ -271,4 +274,70 @@ test("mod.json declares focusable and unique popup + split-pane palette entries"
   assert.ok(mod.palette.some((e) => e.command === "mod.open" && e.args?.name === "agent-board-personal"));
   assert.ok(mod.palette.some((e) => e.command === "pane.split" && e.args?.direction === "right" && e.args?.mod === "agent-board-personal"));
   assert.ok(mod.palette.some((e) => e.command === "pane.split" && e.args?.direction === "down" && e.args?.mod === "agent-board-personal"));
+});
+
+test("findLayoutNode finds nested panel nodes and handles cycles safely", () => {
+  const panel = { id: "panel", type: "column", hidden: false, children: [] };
+  const root = {
+    id: "root",
+    type: "row",
+    children: [
+      { id: "sidebar", type: "column", children: [] },
+      {
+        id: "work",
+        type: "column",
+        children: [
+          {
+            id: "work-body",
+            type: "row",
+            children: [
+              { id: "sheet", type: "row", children: [{ id: "main", type: "block" }, panel] },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(findLayoutNode(root, "panel"), panel);
+  assert.equal(findLayoutNode(root, "missing"), null);
+  assert.equal(findLayoutNode(null, "panel"), null);
+
+  const cyclicA = { id: "a", children: [] };
+  const cyclicB = { id: "b", children: [cyclicA] };
+  cyclicA.children.push(cyclicB);
+  assert.equal(findLayoutNode(cyclicA, "panel"), null);
+  assert.equal(findLayoutNode(cyclicA, "b"), cyclicB);
+});
+
+test("isRightPanelOpen and shouldHideDrawerForPanel hide only right-edge vertical drawers when panel is open", () => {
+  const openLayout = {
+    id: "root",
+    children: [{ id: "work", children: [{ id: "sheet", children: [{ id: "panel", hidden: false }] }] }],
+  };
+  const omittedHiddenLayout = {
+    id: "root",
+    children: [{ id: "panel" }],
+  };
+  const hiddenLayout = {
+    id: "root",
+    children: [{ id: "panel", hidden: true }],
+  };
+  const noPanelLayout = { id: "root", children: [{ id: "main" }] };
+
+  assert.equal(isRightPanelOpen(openLayout), true);
+  assert.equal(isRightPanelOpen(omittedHiddenLayout), true);
+  assert.equal(isRightPanelOpen(hiddenLayout), false);
+  assert.equal(isRightPanelOpen(noPanelLayout), false);
+  assert.equal(isRightPanelOpen(null), false);
+
+  assert.equal(shouldHideDrawerForPanel(openLayout, { edge: "right", vertical: true }), true);
+  assert.equal(shouldHideDrawerForPanel(openLayout, { edge: "right" }), true);
+  assert.equal(shouldHideDrawerForPanel(openLayout, null), true);
+  assert.equal(shouldHideDrawerForPanel(openLayout, undefined), true);
+
+  assert.equal(shouldHideDrawerForPanel(hiddenLayout, { edge: "right", vertical: true }), false);
+  assert.equal(shouldHideDrawerForPanel(noPanelLayout, { edge: "right", vertical: true }), false);
+  assert.equal(shouldHideDrawerForPanel(openLayout, { edge: "left", vertical: true }), false);
+  assert.equal(shouldHideDrawerForPanel(openLayout, { edge: "top", vertical: false }), false);
+  assert.equal(shouldHideDrawerForPanel(openLayout, { edge: "bottom", vertical: false }), false);
 });

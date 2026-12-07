@@ -1,6 +1,14 @@
+const VALID_SCOPES = ['all', 'space', 'pane'];
+
 /** Never infer missing pane/space identity: unknown means an empty filtered view. */
-export function initialScope(focus) {
+export function initialScope(focus, options = {}) {
+  if (options?.panel) return focus?.space ? 'space' : 'all';
   return focus?.terminal ? 'pane' : focus?.space ? 'space' : 'all';
+}
+
+export function resolveInitialScope(focus, { panel = false, savedScope = null } = {}) {
+  if (panel && VALID_SCOPES.includes(savedScope)) return savedScope;
+  return initialScope(focus, { panel });
 }
 export function scopedRows(rows, scope, focus, terminalList = []) {
   if (scope === 'all') return rows;

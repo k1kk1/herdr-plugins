@@ -52,7 +52,9 @@ async function exists(filePath) {
 
 test('arguments, protocol validation, handoffResultPath props, and local Space validation', () => {
   assert.equal(parseArgs(['--enqueue', '--file', 'a.js']).enqueue, true);
-  assert.equal(parseArgs([]).presentation, 'popup');
+  assert.equal(parseArgs([]).presentation, 'panel');
+  assert.equal(parseArgs([]).presentationExplicit, false);
+  assert.equal(parseArgs(['--presentation', 'panel']).presentationExplicit, true);
   assert.equal(parseArgs(['--presentation', 'panel']).presentation, 'panel');
   assert.equal(parseArgs(['--presentation', 'right']).presentation, 'right');
   assert.equal(parseArgs(['--presentation', 'down', '--timeout', '5']).timeout, 5);
@@ -261,7 +263,7 @@ test('fallback when board-tabs is unresponsive: panel errors without bridge, pop
 
   // 2. popup falls back to bridge on ack timeout, claims ackPath with fallback, closes bridge pane ONCE on bridgeAckPath, then returns reviewed
   const popupCalls = [];
-  const resPopup = await requestReview({ cwd, file: null, presentation: 'popup', timeout: 2 }, {
+  const resPopup = await requestReview({ ...parseArgs([]), cwd, timeout: 2 }, {
     gitRoot: () => cwd,
     herdrHome,
     ackTimeoutMs: 30,
@@ -273,6 +275,7 @@ test('fallback when board-tabs is unresponsive: panel errors without bridge, pop
       if (args[1] === 'pane.split') {
         const payload = JSON.parse(args[2]);
         assert.equal(payload.mod, 'annotator-request-bridge');
+        assert.equal(payload.props.presentation, 'popup');
         const r = payload.props;
         assert.equal(r.bridgeAckPath.endsWith('/bridge-ack.json'), true);
         const ackClaim = JSON.parse(await readFile(r.ackPath, 'utf8'));

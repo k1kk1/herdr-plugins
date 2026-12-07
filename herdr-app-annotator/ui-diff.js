@@ -4,13 +4,14 @@
 
 import { div } from "gpui-kit";
 import { Scrollbar, h_flex, v_flex, v_virtual_list } from "gpui-base";
+import { withAlpha } from "./annotations.js";
 import {
   DIFF_SCOPES,
   annotationsForRow,
   displayColumns,
 } from "./diff.js";
 import { isMarkdownPath } from "./workspace-state.js";
-import { renderSegmentedGroup, statusColor } from "./ui-theme.js";
+import { renderSegmentedGroup, shortPath, statusColor } from "./ui-theme.js";
 
 export const charWidth = (size) => size * 0.64;
 export const rowHeight = (size) => Math.max(24, Math.ceil(size * 1.85));
@@ -495,11 +496,11 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
     .bg(t.background)
     .child(
       h_flex()
-        .min_h(compact ? 32 : 36)
+        .min_h(compact ? 28 : 34)
         .flex_none()
-        .px(10)
-        .py(4)
-        .gap(6)
+        .px(compact ? 8 : 10)
+        .py(compact ? 3 : 4)
+        .gap(compact ? 4 : 6)
         .flex_wrap()
         .items_center()
         .border_b(1)
@@ -532,14 +533,16 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
           .accessibility_label("待ち登録を準備").tooltip("選択中の差分を待ちに追加")
           .text_size(11).cursor_pointer().on_click((_e, cx) => view.stageQueueSelection(cx))
           .child("＋待ち")))
-        .child(
-          div()
-            .flex_1()
-            .min_w(60)
-            .truncate()
-            .text_size(12)
-            .font_medium()
-            .child(view.selectedFile || "ファイルを選択してください")
+        .when(Boolean(view.selectedFile) || view.files.length > 0, (el) =>
+          el.child(
+            div()
+              .flex_1()
+              .min_w(60)
+              .truncate()
+              .text_size(12)
+              .font_medium()
+              .child(view.selectedFile || "ファイルを選択してください")
+          )
         )
         .when(isSelectedMd, (el) =>
           el.child(
@@ -806,25 +809,60 @@ export function renderDiffCenter(view, t, fontFamily, fontSize, layout) {
             )
             .child(Scrollbar.vertical("annotator-diff-split").viewport_from_layout().absolute().inset_0())
         )
-        .when(activeCount === 0 && !view.diffError, (el) =>
-          el.child(
-            div()
+        .when(activeCount === 0 && !view.diffError, (el) => {
+          const firstMd = view.discoveredMarkdownFiles?.[0] ?? null;
+          const showOpenMarkdownBtn =
+            !view.diffLoading &&
+            !view.selectedFile &&
+            view.files.length === 0 &&
+            view.initialProps?.handoffRequest?.surface !== "diff";
+          return el.child(
+            v_flex()
+              .id("diff-empty-state")
               .absolute()
               .top(14)
               .left(14)
               .right(14)
-              .text_size(12.5)
-              .text_color(t.dim)
+              .gap(10)
+              .items_start()
               .child(
-                view.diffLoading
-                  ? "差分を読み込み中…"
-                  : view.selectedFile
-                    ? "表示できる差分がありません"
-                    : view.files.length > 0
-                      ? "左の一覧からファイルを選択し、行をクリックして注釈を追加できます"
-                      : view.error || "変更ファイルがありません"
+                div()
+                  .text_size(12.5)
+                  .text_color(t.dim)
+                  .child(
+                    view.diffLoading
+                      ? "差分を読み込み中…"
+                      : view.selectedFile
+                        ? "表示できる差分がありません"
+                        : view.files.length > 0
+                          ? "左の一覧からファイルを選択し、行をクリックして注釈を追加できます"
+                          : view.error || "変更ファイルがありません"
+                  )
               )
-          )
-        )
+              .when(showOpenMarkdownBtn, (btnEl) =>
+                btnEl.child(
+                  div()
+                    .id("btn-empty-open-markdown")
+                    .px(10)
+                    .h(26)
+                    .rounded(6)
+                    .border_1()
+                    .border_color(t.accent)
+                    .bg(withAlpha(t.accent, "1c"))
+                    .flex()
+                    .items_center()
+                    .text_size(11.5)
+                    .font_semibold()
+                    .text_color(t.accent)
+                    .cursor_pointer()
+                    .hover((s) => s.bg(withAlpha(t.accent, "2c")))
+                    .on_click((_e, cx) =>
+                      view.switchSurface("markdown", cx, firstMd ? { forceFile: firstMd } : {})
+                    )
+                    .child(firstMd ? `Markdown を見る (${shortPath(firstMd)})` : "Markdown を見る")
+                )
+              )
+          );
+        })
     );
 }

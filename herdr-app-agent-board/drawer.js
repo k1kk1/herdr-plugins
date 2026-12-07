@@ -9,6 +9,7 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { home } from "herdr";
+import { shouldHideDrawerForPanel } from "./layout.js";
 import { LABEL, groupColor, glyph } from "./model.js";
 import { agentCount, childCardLabel, needsYouCount, secondLine as lineForRow, showsReason } from "./presentation.js";
 
@@ -37,6 +38,7 @@ function badge(t, kind) {
 export function drawerView(t, list, now, place, on) {
   // drawer.show off: draw nothing (the layout's frame stays; see README).
   if (!on.config.drawer.show) return div().id("drawer-off");
+  if (shouldHideDrawerForPanel(on.layout, place)) return div().id("drawer-panel-hidden");
   const vertical = place?.vertical ?? true;
   const needsYou = needsYouCount(list);
   if (!vertical) return strip(t, list, needsYou, on);
@@ -61,6 +63,48 @@ export function drawerView(t, list, now, place, on) {
         .tooltip(on.configError).child(on.configError))),
   );
 
+  const navRows = [];
+  if (on.returnOrigin) {
+    navRows.push(
+      row(
+        "drawer-return",
+        h_flex().h(36).justify_center().items_center().child(div().text_size(14).font_bold().text_color(t.accent).child("←")),
+        v_flex().px(10).py(4).gap(1).text_size(12)
+          .child(div().font_semibold().text_color(t.accent).child("← 元の場所へ戻る"))
+          .when(Boolean(on.returnOrigin.label), (el) => el.child(div().truncate().text_size(10.5).text_color(t.dim).child(on.returnOrigin.label))),
+      )
+        .border_t(1)
+        .border_color(t.border)
+        .bg(t.surface)
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .tooltip(on.returnOrigin.label ? `元の場所へ戻る: ${on.returnOrigin.label}` : "元の場所へ戻る")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); on.returnToOrigin?.(cx); cx.notify(); }),
+    );
+    if (on.nextNeedsYou) {
+      const next = on.nextNeedsYou;
+      const needsColor = groupColor(t, "needs_you");
+      navRows.push(
+        row(
+          "drawer-next-needs",
+          h_flex().h(36).justify_center().items_center().child(div().text_size(13).font_bold().text_color(needsColor).child("●→")),
+          v_flex().px(10).py(4).gap(1).text_size(12)
+            .child(div().font_semibold().text_color(needsColor).child("次の確認待ち →"))
+            .child(div().truncate().text_size(10.5).text_color(t.dim).child(next.title)),
+        )
+          .border_t(1)
+          .border_color(t.border)
+          .bg(t.surface)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.hover))
+          .tooltip(next.place ? `次の確認待ち: ${next.title} (${next.place})` : `次の確認待ち: ${next.title}`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); on.focusNextNeedsYou?.(cx); cx.notify(); }),
+      );
+    }
+  }
+
   const rows = list.map((r) => {
     const color = groupColor(t, r.group);
     const icon = div().text_size(15).font_bold().text_color(color);
@@ -82,7 +126,7 @@ export function drawerView(t, list, now, place, on) {
       .cursor_pointer()
       .hover((s) => s.bg(t.hover))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(() => on.focus(r));
+      .on_click((_e, cx) => { cx.stop_propagation(); on.focus(r); cx.notify(); });
   });
 
   const foot = row(
@@ -98,7 +142,7 @@ export function drawerView(t, list, now, place, on) {
     .on_click(() => on.board());
 
   const empty = list.length ? [] : [row("drawer-empty", div(), div().px(10).py(8).text_size(12).text_color(t.dim).child("Agent はいません"))];
-  return v_flex().id("drawer").text_size(13).children([head, ...rows, ...empty, foot]);
+  return v_flex().id("drawer").text_size(13).children([head, ...navRows, ...rows, ...empty, foot]);
 }
 
 /** On a top or bottom edge there is no peek: a short strip of the same marks. */
@@ -108,8 +152,24 @@ function strip(t, list, needsYou, on) {
     .children(list.map((r) => div().id(`strip-${r.address}`).font_bold().text_color(groupColor(t, r.group)).cursor_pointer()
       .tooltip(r.title)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-      .on_click(() => on.focus(r))
+      .on_click((_e, cx) => { cx.stop_propagation(); on.focus(r); cx.notify(); })
       .child(glyph(r.group))))
+    .when(Boolean(on.returnOrigin), (el) => el
+      .child(div().id("strip-return").px(6).h(22).rounded(4).flex().items_center()
+        .border(1).border_color(t.accent).text_size(11).font_semibold().text_color(t.accent)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(on.returnOrigin.label ? `元の場所へ戻る: ${on.returnOrigin.label}` : "元の場所へ戻る")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); on.returnToOrigin?.(cx); cx.notify(); })
+        .child("← 元の場所へ戻る"))
+      .when(Boolean(on.nextNeedsYou), (el) => el
+        .child(div().id("strip-next-needs").px(6).h(22).rounded(4).flex().items_center()
+          .bg(groupColor(t, "needs_you")).text_size(11).font_semibold().text_color(t.background)
+          .cursor_pointer().hover((s) => s.opacity(0.9))
+          .tooltip(on.nextNeedsYou.place ? `次の確認待ち: ${on.nextNeedsYou.title} (${on.nextNeedsYou.place})` : `次の確認待ち: ${on.nextNeedsYou.title}`)
+          .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+          .on_click((_e, cx) => { cx.stop_propagation(); on.focusNextNeedsYou?.(cx); cx.notify(); })
+          .child("次の確認待ち →"))))
     .child(div().id("strip-board").text_color(t.accent).cursor_pointer()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click(() => on.board())

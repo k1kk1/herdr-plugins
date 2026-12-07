@@ -5,7 +5,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { agents, terminals, spaces, panes, focused, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement } from "herdr";
+import { agents, terminals, spaces, panes, focused, nextCommand, exec, home, theme, settings, props, run, closeOverlay, checking, setAgentOrder, window, placement, layout, shared, setShared, notify } from "herdr";
 import { ORDER, LABEL, UNDECLARED, groupColor, glyph, tokens, rows, counts, ribbon } from "./model.js";
 import { SHOWN, summaries, initialSpaceIndex, parseShortstat, shortFolder } from "./spaces.js";
 import { agentCount, childCardLabel, childStatusSummary, detailMeta, needsYouCount, plainMarkdown, secondLine as rowSecondLine, shortTool, timelineNewestFirst, turnReply, showsReason } from "./presentation.js";
@@ -13,8 +13,9 @@ import { feedState, refreshFeed, reloadConfig, showBadge } from "./hub.js";
 import { detailParts, errorText } from "./config.js";
 import { buildTree } from "./tree.js";
 import { drawerView } from "./drawer.js";
-import { initialScope, scopedRows, waitingQueue } from "./scope.js";
+import { resolveInitialScope, scopedRows, waitingQueue } from "./scope.js";
 import { hostKind, findSelfPane, findSiblingPane, captureOriginContext, shouldAutoFocusOnInit, layoutMetrics, resolveKeyAction, footerHint } from "./layout.js";
+import { RETURN_ORIGIN_KEY, normalizeOrigin, originsEqual, mergeOriginFallback, recordOriginBeforeJump, pickNextNeedsYou, planReturnNavigation } from "./return-nav.js";
 
 // The dialog reads the feed every refresh.board_seconds (2 s), the drawer every
 // refresh.drawer_seconds (5 s); both share one run (hub.js). The tick is
@@ -34,8 +35,10 @@ export default class AgentBoard extends View {
     this.scopeContext = checking() ? null : focused();
     let savedScope = null;
     try { if (this.personalPanel) savedScope = localStorage.getItem("agent-board.scope"); } catch {}
-    this.scope = ["all", "space", "pane"].includes(savedScope) ? savedScope : initialScope(this.scopeContext);
+    this.scope = resolveInitialScope(this.scopeContext, { panel: this.personalPanel, savedScope });
     this.signature = "";
+    this.notice = null;
+    this.noticeToken = 0;
     // `props.select`: the agent to select first, e.g. tab.new {mod, props: {select: "t3"}}.
     this.selected = given.select ?? null;
     this.detailOpen = false;
@@ -155,11 +158,50 @@ export default class AgentBoard extends View {
     this.detail.scroll_to_item(0);
   }
 
+  setNotice(message, cx) {
+    this.notice = message || null;
+    const token = ++this.noticeToken;
+    if (this.notice && !checking() && cx?.timer) {
+      cx.timer.after(4000, (cx) => {
+        if (this.noticeToken !== token) return;
+        this.notice = null;
+        cx.notify();
+      });
+    }
+  }
+
   focus(row) {
     if (!row) return;
+    if (!checking()) {
+      const existing = normalizeOrigin(shared(RETURN_ORIGIN_KEY));
+      const effectiveFocus = mergeOriginFallback(focused(), this.host === "overlay" ? this.origin : null);
+      const nextOrigin = recordOriginBeforeJump(existing, effectiveFocus, row, {
+        spaceList: spaces(),
+        paneList: panes(),
+      });
+      if (!originsEqual(existing, nextOrigin)) setShared(RETURN_ORIGIN_KEY, nextOrigin);
+    }
     this.selected = row.address;
     if (this.host === "overlay") this.dismiss();
     run("agent.focus", { terminal: row.address });
+  }
+
+  returnToOrigin(cx) {
+    if (checking()) return;
+    const origin = normalizeOrigin(shared(RETURN_ORIGIN_KEY));
+    const plan = planReturnNavigation(origin, spaces(), panes());
+    setShared(RETURN_ORIGIN_KEY, null);
+    if (plan.ok) {
+      if (this.host === "overlay") this.dismiss();
+      for (const cmd of plan.commands) run(cmd.name, cmd.args);
+      if (plan.message) {
+        this.setNotice(plan.message, cx);
+        notify({ title: "Agent Board", body: plan.message, level: "info", timeout: 3500 });
+      }
+    } else {
+      this.setNotice(plan.message, cx);
+      notify({ title: "Agent Board", body: plan.message, level: "warning", timeout: 3500 });
+    }
   }
 
   render(cx) {
@@ -181,18 +223,30 @@ export default class AgentBoard extends View {
     }
     const all = rows(live, this.feed, this.error, now, terminalList);
     showBadge(needsYouCount(all));
+    const currentFocus = checking() ? null : focused();
+    const returnOrigin = checking() ? null : normalizeOrigin(shared(RETURN_ORIGIN_KEY));
+    const nextNeedsYou = returnOrigin ? pickNextNeedsYou(all, currentFocus) : null;
     if (this.drawer) {
       setAgentOrder(all.map((r) => r.address));
       return drawerView(t, all, now, placement(), {
         config: this.config,
         configError: errorText(feedState().configErrors),
         error: this.error,
+        layout: checking() ? null : layout(),
+        returnOrigin,
+        nextNeedsYou,
+        returnToOrigin: (cx) => this.returnToOrigin(cx),
+        focusNextNeedsYou: (cx) => {
+          if (nextNeedsYou) {
+            this.focus(nextNeedsYou);
+            cx?.notify?.();
+          }
+        },
         focus: (r) => this.focus(r),
         board: () => run("mod.open", { name: "agent-board-personal" }),
       });
     }
     const spaceList = spaces();
-    const currentFocus = checking() ? null : focused();
     if (currentFocus?.terminal) this.scopeContext = currentFocus;
     else if (currentFocus?.space && currentFocus.space !== this.scopeContext?.space) this.scopeContext = currentFocus;
     const scopeRows = scopedRows(all, this.scope, this.scopeContext, terminalList);
@@ -309,6 +363,7 @@ export default class AgentBoard extends View {
       .text_size(13)
       .text_color(t.foreground)
       .child(this.header(t, list, m, closable))
+      .when(Boolean(returnOrigin), (el) => el.child(this.returnBar(t, returnOrigin, nextNeedsYou, m)))
       .child(this.scopeBar(t))
       .child(this.modeBar(t, spaceList, m, bySpace, showDetail, row))
       .when(bySpace, (el) => el.child(this.spacesView(t, spaceRows, spaceIndex, now, m).flex_1().min_h(0)))
@@ -394,6 +449,29 @@ export default class AgentBoard extends View {
       .when(Boolean(closeBtn), (el) => el.child(closeBtn));
   }
 
+  returnBar(t, origin, nextNeedsYou, m) {
+    const padX = m.modeBarTight ? 8 : 12;
+    const textSize = m.modeBarTight ? 11 : 11.5;
+    return h_flex().id("return-nav-bar").flex_none().px(padX).py(6).gap(6).flex_wrap().items_center()
+      .border_b(1).border_color(t.border).bg(t.surface)
+      .child(div().id("return-origin-btn").px(8).h(22).rounded(5).flex_none().flex().items_center()
+        .border(1).border_color(t.accent).bg(t.background).text_size(textSize).font_semibold().text_color(t.accent)
+        .cursor_pointer().hover((s) => s.bg(t.hover))
+        .tooltip(origin.label ? `元の場所へ戻る: ${origin.label}` : "元の場所へ戻る")
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.returnToOrigin(cx); cx.notify(); })
+        .child("← 元の場所へ戻る"))
+      .when(Boolean(nextNeedsYou), (el) => el.child(div().id("next-needs-you-btn").px(8).h(22).rounded(5).flex_none().flex().items_center()
+        .bg(groupColor(t, "needs_you")).text_size(textSize).font_semibold().text_color(t.background)
+        .cursor_pointer().hover((s) => s.opacity(0.9))
+        .tooltip(nextNeedsYou.place ? `次の確認待ち: ${nextNeedsYou.title} (${nextNeedsYou.place})` : `次の確認待ち: ${nextNeedsYou.title}`)
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => { cx.stop_propagation(); this.focus(nextNeedsYou); cx.notify(); })
+        .child("次の確認待ち →")))
+      .when(m.headerMode === "full" && Boolean(origin.label), (el) => el
+        .child(div().max_w(260).truncate().text_size(11).text_color(t.dim).child(`元: ${origin.label}`)));
+  }
+
   footer(t, m, showDetail, bySpace, hasSibling, closable) {
     const keys = footerHint({
       host: this.host,
@@ -411,6 +489,7 @@ export default class AgentBoard extends View {
     return h_flex().h(28).flex_none().px(m.footerCompact ? 10 : 16).gap(m.footerCompact ? 8 : 12)
       .items_center().border_t(1).border_color(t.border).text_size(11).text_color(t.dim)
       .child(div().flex_1().min_w(0).truncate().child(keys))
+      .when(Boolean(this.notice), (el) => el.child(div().id("return-notice").max_w(m.footerCompact ? 160 : 320).truncate().text_color(t.ansi3).tooltip(this.notice).child(this.notice)))
       .when(Boolean(setting), (el) => el.child(div().id("config-error").max_w(m.footerCompact ? 140 : 420).truncate().text_color(t.ansi3).tooltip(setting).child(setting)))
       .child(div().flex_none().max_w(m.footerCompact ? 120 : 360).truncate().text_color(this.error ? t.ansi1 : t.dim).child(state));
   }
@@ -621,7 +700,10 @@ export default class AgentBoard extends View {
       children.push(this.card(t, r, i === index, now, m));
     });
     if (!list.length) {
-      children.push(div().p(16).text_color(t.dim).child("Agent はいません。状態を報告する Agent がここに並びます。"));
+      const emptyText = this.mode === "queue"
+        ? "確認待ちの Agent はいません。"
+        : "Agent はいません。状態を報告する Agent がここに並びます。";
+      children.push(div().p(16).text_color(t.dim).child(emptyText));
     }
     return v_flex().id("list").min_h(0).h_full().overflow_y_scrollbar().track_scroll(this.list).pb(8).children(children);
   }

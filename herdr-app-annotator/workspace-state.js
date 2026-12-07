@@ -358,3 +358,35 @@ export function resolveSurfaceSwitch({
     selectedDiffFile: selectedDiffFile || rel || null,
   };
 }
+
+/**
+ * Returns true when a normal launch on the default Diff surface finds zero changed files
+ * and at least one discovered Markdown file, without violating explicit surface/file/handoff props.
+ */
+export function shouldAutoSwitchEmptyDiffToMarkdown({
+  initialProps = null,
+  hasHandoff = false,
+  surface = "diff",
+  scope = "head",
+  userSelectedSurface = false,
+  alreadyAutoSwitched = false,
+  diffFilesCount = 0,
+  diffError = null,
+  discoveredMarkdownCount = 0,
+} = {}) {
+  if (surface !== "diff" || scope !== "head") return false;
+  if (userSelectedSurface || alreadyAutoSwitched) return false;
+  if (hasHandoff) return false;
+  if (initialProps?.surface === "diff" || initialProps?.surface === "markdown") return false;
+  if (initialProps?.file || typeof initialProps?.markdown === "string") return false;
+  if (
+    initialProps?.handoffRequest ||
+    initialProps?.handoffResultPath ||
+    initialProps?.handoffSharedKey ||
+    initialProps?.onHandoff
+  ) {
+    return false;
+  }
+  if (diffError || diffFilesCount > 0) return false;
+  return discoveredMarkdownCount > 0;
+}

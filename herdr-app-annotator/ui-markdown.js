@@ -6,6 +6,7 @@
 import { div } from "gpui-kit";
 import { Editor, Scrollbar, TextView, h_flex, v_flex } from "gpui-base";
 import { settings } from "herdr";
+import { displayColumns } from "./diff.js";
 import { clipRangeToBlock, truncateText, tableRowRanges } from "./markdown-model.js";
 import {
   annotationsForMarkdownBlock,
@@ -483,6 +484,200 @@ function renderLeftGutter(view, block, blockAnns, t, narrow) {
     );
 }
 
+const TABLE_ACTION_COL_W = 104;
+
+/**
+ * Estimates per-column widths (in logical px) for a GFM table block, enforcing a
+ * readable minimum width so CJK text never collapses into 2-3 char columns.
+ */
+export function computeTableColumnWidths(block, fontSize = 14) {
+  const headers = Array.isArray(block?.headers) ? block.headers : [];
+  const rows = Array.isArray(block?.rows) ? block.rows : [];
+  const size = Number.isFinite(fontSize) && fontSize > 0 ? fontSize : 14;
+  const minColW = Math.max(88, Math.ceil(size * 6.5));
+  const maxColW = Math.max(240, Math.ceil(size * 19));
+  return headers.map((header, colIdx) => {
+    let maxDisplayCols = displayColumns(header ?? "");
+    for (const row of rows) {
+      const cols = displayColumns(row?.[colIdx] ?? "");
+      if (cols > maxDisplayCols) maxDisplayCols = cols;
+    }
+    const estimated = Math.ceil(maxDisplayCols * size * 0.58) + 28;
+    return Math.max(minColW, Math.min(maxColW, estimated));
+  });
+}
+
+function renderRichTableBlock(
+  view,
+  block,
+  blockAnns,
+  fileAnnotations,
+  t,
+  narrow,
+  docFontSize,
+  inlineCallouts
+) {
+  const hasActive = blockAnns.some((a) => a.id === view.activeAnnotationId);
+  const colWidths = computeTableColumnWidths(block, docFontSize);
+  const tableMinWidth = colWidths.reduce((sum, w) => sum + w, 0) + TABLE_ACTION_COL_W;
+  const ranges = tableRowRanges(view.mdDoc, block);
+  const headerRange = ranges[0] ?? null;
+  const dataRows = Array.isArray(block.rows) ? block.rows : [];
+  const cellFontSize = Math.max(11.5, docFontSize - 1);
+  const cellLineHeight = `${Math.round(cellFontSize * 1.55)}px`;
+
+  const renderTableRow = (cells, rowRange, { isHeader = false, rowIndex = 0, isLastRow = false } = {}) => {
+    const rowAnns = rowRange
+      ? fileAnnotations.filter((ann) => {
+          const a = ann.target?.anchor;
+          if (!a || a.drift === "stale") return false;
+          return a.startLine <= rowRange.lineNumber && a.endLine >= rowRange.lineNumber;
+        })
+      : [];
+    const rowActive = rowAnns.some((a) => a.id === view.activeAnnotationId);
+    const rowColor = rowAnns.length ? categoryColor(t, rowAnns[0].category) : null;
+    const baseBg = rowColor
+      ? withAlpha(rowColor, rowActive ? "38" : "1e")
+      : isHeader
+        ? t.raised
+        : rowIndex % 2 === 1
+          ? withAlpha(t.raised, "55")
+          : t.surface;
+
+    return h_flex()
+      .id(`md-table-row-${block.id}-${rowRange ? rowRange.lineNumber : isHeader ? "hdr" : rowIndex}`)
+      .w_full()
+      .flex_none()
+      .items_stretch()
+      .bg(baseBg)
+      .hover((s) => s.bg(rowColor ? withAlpha(rowColor, "32") : t.hover))
+      .when(!isLastRow, (el) => el.border_b(1).border_color(t.border))
+      .children(
+        colWidths.map((colW, c) => {
+          const align = block.alignments?.[c] ?? "none";
+          return div()
+            .flex_1()
+            .min_w(colW)
+            .px(10)
+            .py(6)
+            .whitespace_normal()
+            .text_size(cellFontSize)
+            .line_height(cellLineHeight)
+            .text_color(t.foreground)
+            .when(isHeader, (el) => el.font_semibold())
+            .when(align === "right", (el) => el.text_right())
+            .when(align === "center", (el) => el.text_center())
+            .border_r(1)
+            .border_color(withAlpha(t.border, "66"))
+            .child(cells?.[c] || " ");
+        })
+      )
+      .child(
+        h_flex()
+          .w(TABLE_ACTION_COL_W)
+          .flex_none()
+          .px(6)
+          .py(4)
+          .gap(4)
+          .items_center()
+          .justify_end()
+          .when(rowAnns.length > 0, (el) =>
+            el.child(
+              div()
+                .px(5)
+                .py(1)
+                .rounded(4)
+                .bg(withAlpha(rowColor, "2e"))
+                .text_size(10)
+                .font_semibold()
+                .text_color(rowColor)
+                .child(String(rowAnns.length))
+            )
+          )
+          .when(Boolean(rowRange), (el) =>
+            el.child(
+              div()
+                .id(`table-row-${block.id}-${rowRange.lineNumber}`)
+                .px(6)
+                .py(2)
+                .rounded(4)
+                .border_1()
+                .border_color(t.border)
+                .bg(t.background)
+                .text_size(10.5)
+                .text_color(t.accent)
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .hover((s) => s.bg(withAlpha(t.accent, "24")).border_color(t.accent))
+                .accessibility_label(`表の ${rowRange.lineNumber} 行にコメント`)
+                .tooltip(`L${rowRange.lineNumber} にコメントを追加`)
+                .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+                .on_click((_e, cx) => {
+                  const anchor = createAnchorFromRange(view.mdDoc, rowRange.startOffset, rowRange.endOffset);
+                  if (anchor) view.openComposerForMarkdownAnchor(anchor, cx);
+                })
+                .child("💬 コメント")
+            )
+          )
+      );
+  };
+
+  const renderedRows = [
+    renderTableRow(block.headers, headerRange, {
+      isHeader: true,
+      rowIndex: 0,
+      isLastRow: dataRows.length === 0,
+    }),
+    ...dataRows.map((row, idx) =>
+      renderTableRow(row, ranges[1 + idx] ?? null, {
+        isHeader: false,
+        rowIndex: idx,
+        isLastRow: idx === dataRows.length - 1,
+      })
+    ),
+  ];
+
+  return v_flex()
+    .id(`md-doc-block-${block.id}`)
+    .w_full()
+    .max_w(840)
+    .flex_none()
+    .my(4)
+    .child(
+      h_flex()
+        .w_full()
+        .flex_none()
+        .gap(narrow ? 6 : 12)
+        .items_start()
+        .child(renderLeftGutter(view, block, blockAnns, t, narrow))
+        .child(
+          div()
+            .flex_1()
+            .min_w(0)
+            .child(
+              div()
+                .id(`md-table-scroll-${block.id}`)
+                .w_full()
+                .min_w(0)
+                .overflow_x_scrollbar()
+                .rounded(8)
+                .border_1()
+                .border_color(hasActive ? t.accent : t.border)
+                .bg(t.surface)
+                .child(
+                  v_flex()
+                    .id(`md-table-grid-${block.id}`)
+                    .w_full()
+                    .min_w(tableMinWidth)
+                    .flex_none()
+                    .children(renderedRows)
+                )
+            )
+        )
+    )
+    .when(Boolean(inlineCallouts), (el) => el.child(inlineCallouts));
+}
+
 function renderRichBlock(view, block, fileAnnotations, t, narrow) {
   const blockAnns = annotationsForMarkdownBlock(fileAnnotations, block);
   const hasActive = blockAnns.some((a) => a.id === view.activeAnnotationId);
@@ -682,6 +877,10 @@ function renderRichBlock(view, block, fileAnnotations, t, narrow) {
       .when(Boolean(inlineCallouts), (el) => el.child(inlineCallouts));
   }
 
+  if (block.kind === "table" && Array.isArray(block.headers) && block.headers.length > 0) {
+    return renderRichTableBlock(view, block, blockAnns, fileAnnotations, t, narrow, docFontSize, inlineCallouts);
+  }
+
   let tv = TextView.markdown(`tv-md-${view.mdDocRevision}-${block.id}`, block.raw || " ")
     .raw_html(false)
     .selectable(true)
@@ -730,14 +929,6 @@ function renderRichBlock(view, block, fileAnnotations, t, narrow) {
             .child(tv)
         )
     )
-    .when(block.kind === "table", el => el.child(h_flex().pl(narrow ? 24 : 36).gap(5).flex_wrap()
-      .children(tableRowRanges(view.mdDoc, block).map(row => div().id(`table-row-${block.id}-${row.lineNumber}`)
-        .px(6).py(2).rounded(4).text_size(10.5).text_color(t.accent).cursor_pointer()
-        .accessibility_label(`表の ${row.lineNumber} 行にコメント`).tooltip(`表の ${row.lineNumber} 行にコメント`)
-        .on_click((_e, cx) => {
-          const anchor = createAnchorFromRange(view.mdDoc, row.startOffset, row.endOffset);
-          if (anchor) view.openComposerForMarkdownAnchor(anchor, cx);
-        }).child(`+ ${row.lineNumber}行 ${truncateText(view.mdDoc.source.slice(row.startOffset, row.endOffset), 36)}`)))))
     .when(Boolean(inlineCallouts), (el) => el.child(inlineCallouts));
 }
 
@@ -888,12 +1079,11 @@ export function renderMarkdownCenter(view, t, layout) {
     .bg(t.background)
     .child(
       h_flex()
-        .min_h(compact ? 32 : 36)
+        .min_h(compact ? 28 : 34)
         .flex_none()
-        .px(10)
-        .py(4)
-        .gap(6)
-        .flex_wrap()
+        .px(compact ? 8 : 10)
+        .py(compact ? 3 : 4)
+        .gap(compact ? 4 : 6)
         .items_center()
         .border_b(1)
         .border_color(t.border)
@@ -921,38 +1111,104 @@ export function renderMarkdownCenter(view, t, layout) {
         )
         .child(
           div()
+            .id("md-toolbar-file")
             .flex_1()
-            .min_w(70)
+            .min_w(0)
             .truncate()
             .text_size(12)
             .font_medium()
             .child(fileLabel)
         )
-        .child(
-          renderSegmentedGroup(
-            [
-              { id: "md-mode-rich", label: "Rich", active: view.mdViewMode === "rich", compact, onClick: (_e, cx) => view.setMdViewMode("rich", cx) },
-              { id: "md-mode-doc", label: "Doc", active: view.mdViewMode === "document", compact, onClick: (_e, cx) => view.setMdViewMode("document", cx) },
-              { id: "md-mode-src", label: "Source", active: view.mdViewMode === "source", compact, onClick: (_e, cx) => view.setMdViewMode("source", cx) },
-            ],
-            t
+        .when(view.mdViewMode !== "rich", (el) =>
+          el.child(
+            div()
+              .id("md-mode-badge")
+              .px(5)
+              .py(1)
+              .rounded(4)
+              .bg(t.raised)
+              .border_1()
+              .border_color(t.border)
+              .text_size(10)
+              .text_color(t.muted)
+              .whitespace_nowrap()
+              .child(view.mdViewMode === "source" ? "Source" : "Doc")
           )
         )
-        .when(view.mdViewMode === "rich", (el) =>
-          el.child(
+        .child(
+          div()
+            .id("btn-md-menu-toggle")
+            .px(8)
+            .h(22)
+            .rounded(5)
+            .border_1()
+            .border_color(view.mdMenuOpen ? t.accent : t.border)
+            .bg(view.mdMenuOpen ? t.selected : t.raised)
+            .flex()
+            .items_center()
+            .text_size(12)
+            .text_color(view.mdMenuOpen ? t.accent : t.muted)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover).text_color(t.foreground))
+            .accessibility_label("表示メニュー")
+            .tooltip("表示モード・インライン注釈・ファイルを開く")
+            .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+            .on_click((_e, cx) => {
+              view.mdMenuOpen = !view.mdMenuOpen;
+              cx.notify();
+            })
+            .child("⋯")
+        )
+    )
+    .when(Boolean(view.mdMenuOpen), (el) =>
+      el.child(
+        h_flex()
+          .id("md-toolbar-menu")
+          .flex_none()
+          .px(compact ? 8 : 10)
+          .py(5)
+          .gap(6)
+          .flex_wrap()
+          .items_center()
+          .bg(t.raised)
+          .border_b(1)
+          .border_color(t.border)
+          .child(
+            renderSegmentedGroup(
+              [
+                { id: "md-mode-rich", label: "Rich", active: view.mdViewMode === "rich", compact, onClick: (_e, cx) => view.setMdViewMode("rich", cx) },
+                { id: "md-mode-doc", label: "Doc", active: view.mdViewMode === "document", compact, onClick: (_e, cx) => view.setMdViewMode("document", cx) },
+                { id: "md-mode-src", label: "Source", active: view.mdViewMode === "source", compact, onClick: (_e, cx) => view.setMdViewMode("source", cx) },
+              ],
+              t
+            )
+          )
+          .when(view.mdViewMode === "rich", (inlineEl) =>
+            inlineEl.child(
+              pillButton(
+                "btn-md-inline",
+                "インライン",
+                view.showInlineComments,
+                t,
+                (_e, cx) => view.toggleInlineComments(cx),
+                { compact: true }
+              )
+            )
+          )
+          .child(
             pillButton(
-              "btn-md-inline",
-              "インライン",
-              view.showInlineComments,
+              "btn-md-pick",
+              "開く…",
+              false,
               t,
-              (_e, cx) => view.toggleInlineComments(cx),
+              (_e, cx) => {
+                view.mdMenuOpen = false;
+                view.openMarkdownPicker(cx);
+              },
               { compact: true }
             )
           )
-        )
-        .child(
-          pillButton("btn-md-pick", "開く…", false, t, (_e, cx) => view.openMarkdownPicker(cx), { compact: true })
-        )
+      )
     )
     .when(view.mdIsSample && Boolean(view.repo?.isGitRepo), (el) =>
       el.child(
@@ -966,7 +1222,7 @@ export function renderMarkdownCenter(view, t, layout) {
           .border_color(t.border)
           .text_size(11)
           .text_color(t.muted)
-          .child("サンプル文書を表示中（左の「MD」一覧または「開く…」からリポジトリ内の .md を選択できます）")
+          .child("サンプル文書を表示中（左の「MD」一覧または「⋯ → 開く…」からリポジトリ内の .md を選択できます）")
       )
     )
     .when(Boolean(view.pendingMdSelection?.anchor), (el) =>

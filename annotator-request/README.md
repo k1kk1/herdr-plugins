@@ -5,10 +5,10 @@
 ## 起動経路と表示形式 (`--presentation`)
 
 - `right` / `down`: 中継 Mod（`annotator-request-bridge`）を挟まず `herdr-app do pane.split` で `herdr-annotator` を直接開きます（中継ペインなし・全レイアウト対応）。
-- `popup`（既定） / `panel` / `--enqueue`:
+- `popup` / `panel`（既定） / `--enqueue`:
   1. `${HERDR_APP_HOME:-~/.config/herdr-app}/data/annotator-request-inbox/<id>.json`（ディレクトリ `0700`・ファイル `0600`）へ依頼を書き出し、常駐 Mod `board-tabs`（`herdr-app-board-tabs`）へ `board-tabs.annotator-req:<id>` を送ります。中継ペインは開きません。
   2. `board-tabs` がローカル Space を確認し、`popup` はオーバーレイ、`panel` は右パネル（`panel-body` の `annotator-panel` + `herdr-annotator.apply-request`）、`--enqueue` は画面を開かずに待ちキュー更新をバックグラウンド実行します。
-  3. 常駐 `board-tabs` が未応答（別レイアウト等）の場合、`panel` は未対応エラーを返して中継ペインを作らず終了します。`popup` と `--enqueue` は `annotator-request-bridge` にフォールバックし、起動通知（`ack.json`）または結果（`result.json`）を受け取った直後とエラー・タイムアウト時に CLI / `bridge` 双方が中継ペインを自動で `pane.close` します。inbox ファイルは起動確認後または終了時に必ず削除されます。
+  3. 常駐 `board-tabs` が未応答（別レイアウト等）の場合、明示指定の `panel` は未対応エラーを返して中継ペインを作らず終了します。既定の `panel` は `popup` に切り替え、`popup` と `--enqueue` は `annotator-request-bridge` にフォールバックし、起動通知（`ack.json`）または結果（`result.json`）を受け取った直後とエラー・タイムアウト時に CLI / `bridge` 双方が中継ペインを自動で `pane.close` します。inbox ファイルは起動確認後または終了時に必ず削除されます。
 
 ## 開発用の実行
 

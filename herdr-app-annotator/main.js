@@ -111,9 +111,10 @@ import {
   resolveInitialSurface,
   resolvePresentationMode,
   resolveSurfaceSwitch,
+  shouldAutoSwitchEmptyDiffToMarkdown,
   shouldDeferLocationChange,
 } from "./workspace-state.js";
-import { renderSegmentedGroup, shortPath, verticalDivider } from "./ui-theme.js";
+import { agentStatusColor, renderSegmentedGroup, shortPath, verticalDivider } from "./ui-theme.js";
 import { renderDiffCenter, renderDiffFilesPanel } from "./ui-diff.js";
 import { queuePath, parseQueue, queueContextIsCurrent, queueRemovalIntentMatches, queueDisplayItems, stageQueueIntent, queueIntentIsCurrent, currentQueueSnapshot, updateQueue, verifyReviewedPatch } from "./review-queue.js";
 import { renderMarkdownCenter, renderMarkdownLeftPanel } from "./ui-markdown.js";
@@ -166,6 +167,10 @@ export default class HerdrAnnotator extends View {
     this.deliveryController = createDeliveryController();
 
     this.surface = resolveInitialSurface(this.initialProps);
+    this.userSelectedSurface = false;
+    this.autoSwitchedLocKey = null;
+    this.mdMenuOpen = false;
+    this.composerAgentPickerOpen = false;
     this.presentation = resolvePresentationMode(this.initialProps, props());
 
     // Diff workspace state
@@ -492,6 +497,7 @@ export default class HerdrAnnotator extends View {
     this.presentation = resolvePresentationMode(this.initialProps, props());
     if (nextProps.surface === "diff" || nextProps.surface === "markdown") {
       this.surface = nextProps.surface;
+      this.autoSwitchedLocKey = null;
     }
     if (typeof nextProps.onHandoff === "function") {
       this.onHandoff = nextProps.onHandoff;
@@ -874,6 +880,10 @@ export default class HerdrAnnotator extends View {
         this.mdFilePath = null;
         this.mdCanonicalFile = null;
         this.mdIsSample = true;
+        this.autoSwitchedLocKey = null;
+        this.userSelectedSurface = false;
+        this.mdMenuOpen = false;
+        this.composerAgentPickerOpen = false;
       }
       this.watchHandle?.cancel();
       this.watchHandle = null;
@@ -926,6 +936,24 @@ export default class HerdrAnnotator extends View {
         });
         if (this.context !== context) return;
         this.discoveredMarkdownFiles = mdList;
+
+        if (
+          shouldAutoSwitchEmptyDiffToMarkdown({
+            initialProps: this.initialProps,
+            hasHandoff: Boolean(this.handoffResultPath || this.handoffSharedKey || this.onHandoff),
+            surface: this.surface,
+            scope: this.scope,
+            userSelectedSurface: this.userSelectedSurface,
+            alreadyAutoSwitched: this.autoSwitchedLocKey === context.locKey,
+            diffFilesCount: snapshot.files.length,
+            diffError: snapshot.error || (!snapshot.isGitRepo ? "not_git" : null),
+            discoveredMarkdownCount: mdList.length,
+          })
+        ) {
+          this.autoSwitchedLocKey = context.locKey;
+          this.surface = "markdown";
+          this.narrowPanel = "main";
+        }
 
         // If surface is already markdown and we were only showing sample, auto-load first real repo .md
         if (
@@ -1227,6 +1255,7 @@ export default class HerdrAnnotator extends View {
 
   switchScope(nextScope, cx) {
     if (this.scope === nextScope) return;
+    this.userSelectedSurface = true;
     this.scope = nextScope;
     this.diffSelection = null;
     this.splitSelection = null;
@@ -1695,8 +1724,10 @@ export default class HerdrAnnotator extends View {
 
   // --- Surface switching ---
 
-  switchSurface(nextSurface, cx, { forceFile = null } = {}) {
+  switchSurface(nextSurface, cx, { forceFile = null, userInitiated = true } = {}) {
     if (nextSurface !== "diff" && nextSurface !== "markdown") return;
+    if (userInitiated) this.userSelectedSurface = true;
+    this.mdMenuOpen = false;
     const prevSurface = this.surface;
     const plan = resolveSurfaceSwitch({
       toSurface: nextSurface,
@@ -1748,6 +1779,7 @@ export default class HerdrAnnotator extends View {
 
   closeComposer(restoreFocus = true) {
     this.composerOpen = false;
+    this.composerAgentPickerOpen = false;
     this.composerTarget = null;
     this.composerError = null;
     this.editingId = null;
@@ -1848,6 +1880,8 @@ export default class HerdrAnnotator extends View {
     this.summary = "";
     this.activeAnnotationId = null;
     this.singleSendId = null;
+    this.annSurfaceFilter = "all";
+    this.annStatusFilter = "all";
     this.summaryInput.set_value("");
     this.confirmClearAll = false;
     this.resetDeliveryConfirmFlags();
@@ -2049,6 +2083,10 @@ export default class HerdrAnnotator extends View {
     this.handoffWriting = false;
     this.handoffWrittenKey = null;
     this.deliveryStatus = null;
+    this.userSelectedSurface = false;
+    this.autoSwitchedLocKey = null;
+    this.mdMenuOpen = false;
+    this.composerAgentPickerOpen = false;
 
     if (!fromInit) {
       this.narrowPanel = "main";
@@ -2300,6 +2338,15 @@ export default class HerdrAnnotator extends View {
     });
   }
 
+  selectAgentTarget(address, cx) {
+    this.selectedAgentAddress = address || null;
+    this.allowRepoMismatch = false;
+    this.resetDeliveryConfirmFlags();
+    this.deliveryStatus = null;
+    this.composerAgentPickerOpen = false;
+    cx.notify();
+  }
+
   // --- Key handling ---
 
   handleRootKeyDown(e, cx) {
@@ -2323,6 +2370,25 @@ export default class HerdrAnnotator extends View {
     });
 
     if (e.key === "escape") {
+      if (!this.typingField && this.composerAgentPickerOpen) {
+        this.composerAgentPickerOpen = false;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+      if (
+        !this.typingField &&
+        this.mdMenuOpen &&
+        !this.composerOpen &&
+        !this.pendingDelivery &&
+        !this.confirmClearAll
+      ) {
+        this.mdMenuOpen = false;
+        cx.stop_propagation();
+        cx.notify();
+        return;
+      }
+
       const action = resolveEscapeAction({
         presentationMode: presentation.mode,
         typingField: this.typingField,
@@ -2378,57 +2444,110 @@ export default class HerdrAnnotator extends View {
 
   // --- Rendering ---
 
-  renderTopHeader(t, layout, presentation, counts, ownPaneId) {
+  renderTopHeader(t, layout, presentation, counts, ownPaneId, selectedCandidate = null) {
     const compact = layout.compactHeight || layout.tier === "narrow";
+    const narrow = layout.tier === "narrow";
     const repoLabel = this.repo?.isGitRepo
       ? `${this.repo.repoName}${this.repo.branch ? ` (${this.repo.branch})` : ""}`
-      : shortPath(this.mdCanonicalFile || this.mdFilePath || "Annotator");
+      : shortPath(this.lastKnownLocation?.cwd || this.initialProps?.cwd || "") || "Annotator";
 
     return h_flex()
-      .min_h(compact ? 36 : 42)
+      .min_h(compact ? 32 : 38)
       .flex_none()
-      .px(12)
-      .py(4)
-      .gap(8)
+      .px(compact ? 8 : 12)
+      .py(compact ? 3 : 4)
+      .gap(compact ? 6 : 8)
       .flex_wrap()
       .items_center()
       .bg(t.chrome ?? t.surface)
       .border_b(1)
       .border_color(t.border)
-      .child(
-        h_flex()
-          .gap(6)
-          .items_center()
-          .child(div().font_semibold().text_size(compact ? 13 : 13.5).text_color(t.accent).child("◆ Annotator"))
+      .when(!narrow, (el) =>
+        el.child(
+          h_flex()
+            .gap(6)
+            .items_center()
+            .child(div().font_semibold().text_size(compact ? 13 : 13.5).text_color(t.accent).child("◆ Annotator"))
+        )
       )
       .child(
         div()
+          .id("header-repo-label")
           .flex_1()
-          .min_w(60)
+          .min_w(narrow ? 40 : 60)
           .truncate()
           .text_size(11.5)
           .text_color(t.muted)
-          .child([repoLabel, this.surface === "markdown" ? this.mdFilePath?.split("/").pop() : this.selectedFile].filter(Boolean).join(" · "))
+          .child(repoLabel)
       )
       .child(
         renderSegmentedGroup(
           [
             {
               id: "surface-diff",
-              label: counts.diff > 0 ? `コード差分 (${counts.diff})` : "コード差分",
+              label: narrow
+                ? counts.diff > 0
+                  ? `差分 (${counts.diff})`
+                  : "差分"
+                : counts.diff > 0
+                  ? `コード差分 (${counts.diff})`
+                  : "コード差分",
               active: this.surface === "diff",
               compact,
               onClick: (_e, cx) => this.switchSurface("diff", cx),
             },
             {
               id: "surface-markdown",
-              label: counts.markdown > 0 ? `Markdown (${counts.markdown})` : "Markdown",
+              label: narrow
+                ? counts.markdown > 0
+                  ? `MD (${counts.markdown})`
+                  : "MD"
+                : counts.markdown > 0
+                  ? `Markdown (${counts.markdown})`
+                  : "Markdown",
               active: this.surface === "markdown",
               compact,
               onClick: (_e, cx) => this.switchSurface("markdown", cx),
             },
           ],
           t
+        )
+      )
+      .when(!narrow, (el) =>
+        el.child(
+          h_flex()
+            .id("header-target-chip")
+            .px(7)
+            .h(24)
+            .gap(5)
+            .items_center()
+            .rounded(5)
+            .border_1()
+            .border_color(t.border)
+            .bg(t.raised)
+            .cursor_pointer()
+            .hover((s) => s.bg(t.hover))
+            .tooltip("クリックしてレビュー・送信先を選択")
+            .on_click((_e, cx) => this.openReviewTab(cx))
+            .child(
+              div()
+                .size(7)
+                .rounded(4)
+                .flex_none()
+                .bg(selectedCandidate ? agentStatusColor(t, selectedCandidate.status) : t.dim)
+            )
+            .child(
+              div()
+                .max_w(160)
+                .truncate()
+                .text_size(11)
+                .text_color(selectedCandidate ? t.foreground : t.muted)
+                .child(
+                  selectedCandidate
+                    ? `宛先: ${selectedCandidate.programName} (${selectedCandidate.address})`
+                    : "宛先: 未選択"
+                )
+            )
         )
       )
       .when(Boolean(this.repo?.isGitRepo) && layout.tier === "wide", (el) =>
@@ -2528,10 +2647,10 @@ export default class HerdrAnnotator extends View {
     ];
 
     return h_flex()
-      .h(30)
+      .h(28)
       .flex_none()
-      .px(10)
-      .gap(6)
+      .px(8)
+      .gap(4)
       .items_center()
       .border_b(1)
       .border_color(t.border)
@@ -2541,11 +2660,12 @@ export default class HerdrAnnotator extends View {
           const active = layout.activeNarrowPanel === item.id;
           return div()
             .id(`narrow-tab-${item.id}`)
-            .px(9)
-            .h(22)
+            .px(7)
+            .h(20)
             .rounded(5)
             .flex()
             .items_center()
+            .whitespace_nowrap()
             .text_size(11)
             .bg(active ? t.selected : t.background)
             .text_color(active ? t.foreground : t.muted)
@@ -2736,7 +2856,7 @@ export default class HerdrAnnotator extends View {
         this.shiftHeld = Boolean(e.modifiers?.shift);
       })
       .on_key_down((e, cx) => this.handleRootKeyDown(e, cx))
-      .child(this.renderTopHeader(t, layout, presentation, counts, ownPaneId))
+      .child(this.renderTopHeader(t, layout, presentation, counts, ownPaneId, selectedCandidate))
       .when(layout.tier === "narrow", (el) => el.child(this.renderNarrowBar(t, layout, counts)))
       .child(
         h_flex()
@@ -2766,7 +2886,7 @@ export default class HerdrAnnotator extends View {
                   .min_h(0)
                   .child(centerPanel.flex_1().min_h(0))
                   .when(composerInCenter && this.composerOpen && Boolean(this.composerTarget), (c) =>
-                    c.child(renderUnifiedComposer(this, t, true))
+                    c.child(renderUnifiedComposer(this, t, true, candidates))
                   )
               )
               .when(layout.tier !== "narrow", (e) => e.child(verticalDivider(t)))
