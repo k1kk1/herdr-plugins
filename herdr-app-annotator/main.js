@@ -32,6 +32,7 @@ import {
   run,
   setShared,
   settings,
+  shared,
   spaces,
   theme,
   watchFolder,
@@ -85,6 +86,7 @@ import { reviewEvidence } from "./review-evidence.js";
 import {
   buildUnifiedHandoffPayload,
   formatUnifiedReviewPrompt,
+  prepareExplicitHandoff,
 } from "./formatter.js";
 import {
   createDeliveryController,
@@ -131,6 +133,12 @@ function parentFolderOf(filePath) {
   if (!filePath) return null;
   const idx = Math.max(filePath.lastIndexOf("/"), filePath.lastIndexOf("\\"));
   return idx > 0 ? filePath.slice(0, idx) : null;
+}
+
+function validHandoffResultPath(value) {
+  return typeof value === "string" && value.startsWith("/") && value.endsWith("/result.json")
+    ? value
+    : null;
 }
 
 export default class HerdrAnnotator extends View {
@@ -267,6 +275,11 @@ export default class HerdrAnnotator extends View {
       typeof this.initialProps.handoffSharedKey === "string" && this.initialProps.handoffSharedKey
         ? this.initialProps.handoffSharedKey
         : null;
+    this.handoffResultPath = validHandoffResultPath(this.initialProps.handoffResultPath);
+    this.handoffSpaceId = null;
+    this.handoffWriting = false;
+    this.handoffWrittenKey = null;
+    this.lastAppliedPanelRequestId = null;
 
     // Explicit delivery gates (never silent auto-select)
     this.selectedAgentAddress = null;
@@ -324,6 +337,14 @@ export default class HerdrAnnotator extends View {
       if (!this.typingField) this.handle.focus();
     });
 
+    const appliedPanelReq = this.applyPendingPanelRequest(cx, { fromInit: true });
+    if (!appliedPanelReq && (this.handoffResultPath || this.initialProps.handoffRequest)) {
+      this.handoffSpaceId =
+        typeof this.initialProps.handoffSpaceId === "string" && this.initialProps.handoffSpaceId
+          ? this.initialProps.handoffSpaceId
+          : this.resolveLocalSpaceId();
+    }
+
     cx.spawn(async (cx) => {
       for (;;) {
         const cmd = await nextCommand();
@@ -346,10 +367,53 @@ export default class HerdrAnnotator extends View {
         } else if (cmd === "rich" || cmd === "document" || cmd === "source") {
           this.switchSurface("markdown", cx);
           this.setMdViewMode(cmd, cx);
+        } else if (cmd === "apply-request") {
+          this.applyPendingPanelRequest(cx);
         }
         cx.notify();
       }
     });
+
+    const initHandoffRequest = this.initialProps?.handoffRequest ?? null;
+    if (
+      initHandoffRequest &&
+      typeof initHandoffRequest.id === "string" &&
+      this.handoffResultPath &&
+      this.handoffSpaceId === null
+    ) {
+      const targetPath = this.handoffResultPath;
+      const requestId = initHandoffRequest.id;
+      const rejectMessage = "ローカル Space を選択してください";
+      this.deliveryStatus = {
+        ok: false,
+        uncertain: false,
+        message: rejectMessage,
+      };
+      this.handoffWriting = true;
+      cx.spawn(async (cx) => {
+        try {
+          await writeTextFile(
+            targetPath,
+            JSON.stringify({
+              version: 1,
+              requestId,
+              outcome: "rejected",
+              error: rejectMessage,
+            }),
+            null
+          );
+        } catch (error) {
+          this.deliveryStatus = {
+            ok: false,
+            uncertain: false,
+            message: `${rejectMessage} (結果保存失敗: ${String(error?.message ?? error)})`,
+          };
+        } finally {
+          this.handoffWriting = false;
+          cx.notify();
+        }
+      });
+    }
 
     if (typeof this.initialProps.markdown === "string") {
       const targetPath = this.initialProps.file ?? this.initialProps.title ?? "(inline.md)";
@@ -434,6 +498,22 @@ export default class HerdrAnnotator extends View {
     }
     if (typeof nextProps.handoffSharedKey === "string") {
       this.handoffSharedKey = nextProps.handoffSharedKey || null;
+    }
+    if ("handoffResultPath" in nextProps) {
+      this.handoffResultPath = validHandoffResultPath(nextProps.handoffResultPath);
+      this.handoffWrittenKey = null;
+    }
+    if ("handoffSpaceId" in nextProps) {
+      this.handoffSpaceId =
+        typeof nextProps.handoffSpaceId === "string" && nextProps.handoffSpaceId
+          ? nextProps.handoffSpaceId
+          : null;
+    } else if (
+      !checking() &&
+      ("handoffResultPath" in nextProps || "handoffRequest" in nextProps) &&
+      (this.handoffResultPath || this.initialProps.handoffRequest)
+    ) {
+      this.handoffSpaceId = this.resolveLocalSpaceId();
     }
     if (typeof nextProps.summaryNote === "string" && nextProps.summaryNote !== this.summary) {
       this.summary = nextProps.summaryNote;
@@ -740,7 +820,9 @@ export default class HerdrAnnotator extends View {
         this.summaryInput.set_value(this.summary);
       }
       this.resetDeliveryConfirmFlags();
-      this.deliveryStatus = null;
+      if (!(this.initialProps?.handoffRequest && this.handoffResultPath && this.handoffSpaceId === null)) {
+        this.deliveryStatus = null;
+      }
       if (this.pendingStoreSave) {
         const pending = this.pendingStoreOptions;
         this.pendingStoreSave = false;
@@ -1729,7 +1811,9 @@ export default class HerdrAnnotator extends View {
         this.persistStore(cx);
       }
       this.resetDeliveryConfirmFlags();
-      this.deliveryStatus = null;
+      if (!(this.initialProps?.handoffRequest && this.handoffResultPath && this.handoffSpaceId === null)) {
+        this.deliveryStatus = null;
+      }
       this.confirmClearAll = false;
       this.diffSelection = null;
       this.splitSelection = null;
@@ -1878,8 +1962,229 @@ export default class HerdrAnnotator extends View {
       const location = this.currentLocation();
       const activeSpace = spaces().find((space) => space.id === location.spaceId) ?? null;
       bundle.reviewEvidence = reviewEvidence(request, { ...this, location, activeSpace });
+      if (!this.handoffSpaceId || bundle.reviewEvidence.spaceId !== this.handoffSpaceId) {
+        throw Error("レビュー時の Space が起動時のローカル Space と一致しません");
+      }
     }
     return bundle;
+  }
+
+  resolveLocalSpaceId() {
+    if (checking()) return null;
+    const focus = focused();
+    const list = spaces();
+    if (!Array.isArray(list)) return null;
+    const space = focus?.space
+      ? list.find((item) => item?.id === focus.space)
+      : list.find((item) => item?.active === true);
+    if (!space || space.active !== true || space.machine !== null) return null;
+    return space.id;
+  }
+
+  isPanelInstance() {
+    const mode =
+      typeof this.presentation === "string"
+        ? this.presentation
+        : this.currentPresentation().mode;
+    return mode === "pane" && (this.initialProps?.bare === true || props()?.bare === true);
+  }
+
+  applyPendingPanelRequest(cx, { fromInit = false } = {}) {
+    if (checking() || !this.isPanelInstance()) return false;
+    const pending = shared("herdr-annotator.pending-request");
+    if (
+      !pending ||
+      typeof pending !== "object" ||
+      pending.targetPresentation !== "panel" ||
+      !pending.props ||
+      typeof pending.props !== "object"
+    ) {
+      return false;
+    }
+    setShared("herdr-annotator.pending-request", null);
+
+    const reqProps = pending.props;
+    const reqId =
+      typeof pending.id === "string" && pending.id
+        ? pending.id
+        : typeof reqProps.handoffRequest?.id === "string" && reqProps.handoffRequest.id
+          ? reqProps.handoffRequest.id
+          : null;
+    if (reqId && this.lastAppliedPanelRequestId === reqId) return false;
+    if (reqId) this.lastAppliedPanelRequestId = reqId;
+
+    const resolvedHandoffSpaceId =
+      (typeof pending.handoffSpaceId === "string" && pending.handoffSpaceId) ||
+      (typeof pending.spaceId === "string" && pending.spaceId) ||
+      (typeof reqProps.handoffSpaceId === "string" && reqProps.handoffSpaceId) ||
+      this.resolveLocalSpaceId();
+
+    const bare = this.initialProps?.bare === true || props()?.bare === true;
+    this.initialProps = {
+      ...(this.initialProps ?? {}),
+      ...(bare ? { bare: true } : {}),
+      cwd: reqProps.cwd ?? reqProps.repoRoot ?? null,
+      repoRoot: reqProps.repoRoot ?? reqProps.cwd ?? null,
+      surface: reqProps.surface === "markdown" ? "markdown" : "diff",
+      file: typeof reqProps.file === "string" && reqProps.file ? reqProps.file : null,
+      on: reqProps.on ?? null,
+      handoffRequest: reqProps.handoffRequest ?? null,
+      handoffResultPath: reqProps.handoffResultPath ?? null,
+      handoffSharedKey: reqProps.handoffSharedKey ?? null,
+      handoffSpaceId: resolvedHandoffSpaceId,
+    };
+
+    this.surface = this.initialProps.surface;
+    this.scope = "head";
+    this.selectedFile =
+      !isMarkdownPath(this.initialProps.file) && this.initialProps.file
+        ? this.initialProps.file
+        : null;
+    this.handoffResultPath = validHandoffResultPath(reqProps.handoffResultPath);
+    this.handoffSharedKey =
+      typeof reqProps.handoffSharedKey === "string" && reqProps.handoffSharedKey
+        ? reqProps.handoffSharedKey
+        : null;
+    this.handoffSpaceId = resolvedHandoffSpaceId;
+    this.handoffWriting = false;
+    this.handoffWrittenKey = null;
+    this.deliveryStatus = null;
+
+    if (!fromInit) {
+      this.narrowPanel = "main";
+      this.rightTab = "annotations";
+      this.singleSendId = null;
+      this.pendingDelivery = null;
+      this.diffSelection = null;
+      this.splitSelection = null;
+      this.closeComposer(false);
+      this.refresh(cx, true);
+      if (this.initialProps.file && isMarkdownPath(this.initialProps.file)) {
+        this.loadMarkdownFile(this.initialProps.file, this.initialProps.on ?? null, cx, {
+          jumpLine: typeof reqProps.line === "number" ? reqProps.line : null,
+        });
+      }
+      cx.notify();
+    }
+    return true;
+  }
+
+  submitExplicitHandoff(cx) {
+    if (this.handoffResultPath) {
+      if (this.handoffWriting) return;
+      const request = this.initialProps?.handoffRequest ?? null;
+      const writtenKey = `${request?.id ?? ""}:${this.handoffResultPath}`;
+      if (this.handoffWrittenKey === writtenKey) {
+        this.deliveryStatus = {
+          ok: true,
+          uncertain: false,
+          message: "この依頼のレビュー結果は書き出し済みです",
+        };
+        cx.notify();
+        return;
+      }
+    }
+
+    let bundle;
+    try {
+      bundle = this.buildExplicitHandoff();
+    } catch (error) {
+      this.deliveryStatus = {
+        ok: false,
+        uncertain: false,
+        message: String(error?.message ?? error),
+      };
+      cx.notify();
+      return;
+    }
+
+    if (this.handoffResultPath) {
+      const request = this.initialProps?.handoffRequest ?? null;
+      if (!request || !bundle?.reviewEvidence) {
+        this.deliveryStatus = {
+          ok: false,
+          uncertain: false,
+          message: "レビュー依頼の証拠を確認できません",
+        };
+        cx.notify();
+        return;
+      }
+      if (!this.handoffSpaceId || bundle.reviewEvidence.spaceId !== this.handoffSpaceId) {
+        this.deliveryStatus = {
+          ok: false,
+          uncertain: false,
+          message: "レビュー時の Space が起動時のローカル Space と一致しません",
+        };
+        cx.notify();
+        return;
+      }
+      if (checking()) {
+        this.deliveryStatus = {
+          ok: false,
+          uncertain: false,
+          message: "チェックモードでは結果ファイルを書き出せません",
+        };
+        cx.notify();
+        return;
+      }
+
+      const targetPath = this.handoffResultPath;
+      const writtenKey = `${request.id}:${targetPath}`;
+      const envelope = JSON.stringify({
+        version: 1,
+        requestId: request.id,
+        outcome: "reviewed",
+        bundle,
+      });
+
+      this.handoffWriting = true;
+      this.deliveryStatus = {
+        ok: true,
+        uncertain: false,
+        message: "レビュー結果を書き出し中…",
+      };
+      cx.notify();
+
+      cx.spawn(async (cx) => {
+        try {
+          await writeTextFile(targetPath, envelope, null);
+          if (typeof this.onHandoff === "function") {
+            try {
+              this.onHandoff(bundle);
+            } catch {}
+          }
+          this.handoffWrittenKey = writtenKey;
+          this.deliveryStatus = {
+            ok: true,
+            uncertain: false,
+            message: "レビュー結果を依頼元へ返しました",
+          };
+        } catch (error) {
+          this.deliveryStatus = {
+            ok: false,
+            uncertain: false,
+            message: `結果の書き出しに失敗しました: ${String(error?.message ?? error)}`,
+          };
+        } finally {
+          this.handoffWriting = false;
+          cx.notify();
+        }
+      });
+      return;
+    }
+
+    let res;
+    try {
+      res = prepareExplicitHandoff(bundle, {
+        onHandoff: this.onHandoff,
+        writeShared: this.handoffSharedKey ? (k, v) => this.writeSharedBundle(k, v) : null,
+        sharedKey: this.handoffSharedKey,
+      });
+    } catch (error) {
+      res = { ok: false, message: String(error?.message ?? error) };
+    }
+    this.deliveryStatus = { ok: res.ok, uncertain: false, message: res.message };
+    cx.notify();
   }
 
   writeSharedBundle(key, payload) {

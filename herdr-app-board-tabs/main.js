@@ -1,7 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { Button, h_flex, Scrollbar, ScrollHandle } from "gpui-base";
-import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings } from "herdr";
+import { spaces, panes, checking, run, openOverlay, theme, window, shared, setShared, layout, settings, nextCommand, appHome, readTextFile, writeTextFile, exec, focused } from "herdr";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, railWidth, sidebarMode, sidebarWidthKey, resizeSidebar, rememberWidth, toggleSidebar, hideSidebar, showSidebar } from "./sidebar.js";
+import { handleAnnotatorRequest, parseAnnotatorReqCommand } from "./request-handler.js";
 
 
 // Same as the agents mod: drops a status glyph, keeps a leading bracket or quote.
@@ -50,10 +51,33 @@ function savedPanels() {
 }
 
 export default class Tabs extends View {
-  init() {
+  init(_initial, cx) {
     this.pressed = null;
     this.scroll = ScrollHandle.new();
     this.swipe = { acc: 0, steps: 0, at: 0, last: 0 };
+    if (checking()) return;
+    cx.spawn(async () => {
+      for (;;) {
+        const cmd = await nextCommand();
+        const reqId = parseAnnotatorReqCommand(cmd);
+        if (!reqId) continue;
+        cx.spawn(async () => {
+          try {
+            await handleAnnotatorRequest(reqId, {
+              appHome,
+              readTextFile,
+              writeTextFile,
+              exec,
+              focused,
+              spaces,
+              openOverlay,
+              setShared,
+              run,
+            });
+          } catch {}
+        });
+      }
+    });
   }
 
   savePanel(space, value) {

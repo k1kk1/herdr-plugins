@@ -16,7 +16,7 @@ import {
   withAlpha,
 } from "./annotations.js";
 import { buildIdempotencyKey } from "./dispatch.js";
-import { formatLineRange, prepareExplicitHandoff } from "./formatter.js";
+import { formatLineRange } from "./formatter.js";
 import {
   agentStatusColor,
   anchorModeLabel,
@@ -593,7 +593,7 @@ function renderReviewTab(view, t, candidates, prompt, bundle, layout) {
     view.pendingDelivery.targetAddress === selectedCandidate?.address &&
     view.pendingDelivery.targetStatus === selectedCandidate?.status;
   const activePlan = planMatchesState ? view.pendingDelivery : null;
-  const hasIntegrator = Boolean(view.onHandoff || view.handoffSharedKey);
+  const hasIntegrator = Boolean(view.onHandoff || view.handoffSharedKey || view.handoffResultPath);
   const previewText =
     view.reviewFormatMode === "json"
       ? JSON.stringify(bundle, null, 2)
@@ -751,20 +751,7 @@ function renderReviewTab(view, t, candidates, prompt, bundle, layout) {
                       .font_semibold()
                       .text_color(t.accent)
                       .cursor_pointer()
-                      .on_click((_e, cx) => {
-                        let res;
-                        try {
-                          res = prepareExplicitHandoff(view.buildExplicitHandoff(), {
-                            onHandoff: view.onHandoff,
-                            writeShared: view.handoffSharedKey ? (k, v) => view.writeSharedBundle(k, v) : null,
-                            sharedKey: view.handoffSharedKey,
-                          });
-                        } catch (error) {
-                          res = { ok: false, message: String(error?.message ?? error) };
-                        }
-                        view.deliveryStatus = { ok: res.ok, uncertain: false, message: res.message };
-                        cx.notify();
-                      })
+                      .on_click((_e, cx) => view.submitExplicitHandoff(cx))
                       .child("統合渡す")
                   )
                 )

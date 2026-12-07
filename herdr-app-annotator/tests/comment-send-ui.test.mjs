@@ -148,6 +148,7 @@ globalThis.__ANNOTATOR_TEST_STUBS__ = {
     run: () => {},
     setShared: () => {},
     settings: () => runtimeState.settings,
+    shared: () => undefined,
     spaces: () => runtimeState.spaces,
     theme: () => themeColors,
     watchFolder: () => ({ cancel: () => {}, [Symbol.asyncIterator]: async function* () {} }),
