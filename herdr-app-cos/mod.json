@@ -1,0 +1,14 @@
+{
+  "place": "none",
+  "title": "COS",
+  "focusable": true,
+  "overlay": { "kind": "dialog", "width": 440, "height": 400 },
+  "palette": [
+    {
+      "title": "COS: プロジェクト・タスクを開く／作る…",
+      "command": "mod.open",
+      "args": { "name": "herdr-cos" },
+      "words": "cos chief of staff project task orchestrator lead space tab open new プロジェクト タスク 開く 作る オーケストレーター リード"
+    }
+  ]
+}

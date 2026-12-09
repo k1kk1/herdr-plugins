@@ -16,11 +16,12 @@ Codex / Claude / dev server / log tail は、移動・交換・統合・集約�
 | [herdr-agent-inbox](herdr-agent-inbox/) | 作業中の Pane をポップアップ内に分割表示。状態と質問を切替 | `prefix+u` | 2 |
 | [herdr-agent-board](herdr-agent-board/) | 全ペインの Agent を**状態ごとに見る**。理由・進捗・最終返信つき | — | 1 |
 | [herdr-plugin-kit](herdr-plugin-kit/) | 共有ライブラリ（socket client / 表示名 / split tree / TUI） | — | — |
+| [herdr-app-cos](herdr-app-cos/) | Herdr App 用。COS のプロジェクトをスペース、タスクをタブとして開く（CLI `herdr-cos` と Mod） | パレット「COS: …」 | 4 |
 
 この分割は `herdr-pane-manager-spec.md` §2.3 / §27 の棲み分け方針に沿ったものです。
 **どのプラグインも他のプラグインを必須依存にしません。** 単体でインストールしても動きます。
 
-Herdr App では [Agent Board](herdr-app-agent-board/) と [Annotator](herdr-app-annotator/) を利用できます。Annotator は差分や Markdown に注釈を付ける試作版です。
+Herdr App では [Agent Board](herdr-app-agent-board/) と [Annotator](herdr-app-annotator/) を利用できます。[herdr-app-cos](herdr-app-cos/) は COS（chief-of-staff の `cos`）のプロジェクトとタスクを Herdr App のスペースとタブで開きます。コアとの JSON 契約は [docs/cos-json-contract.md](docs/cos-json-contract.md) にあります。Annotator は差分や Markdown に注釈を付ける試作版です。
 
 ---
 
