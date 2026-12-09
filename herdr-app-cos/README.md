@@ -13,7 +13,7 @@ herdr-cos task new [<task>] --project <slug> [--title <題名>] [--repo <name>].
 
 `--json` を付けると結果を 1 つの JSON で出します。オーケストレーターやリードは端末からこの CLI を使い、オーナーはコマンドパレットの「COS: プロジェクト・タスクを開く／作る…」から開くダイアログで 4 つの操作を選びます。
 
-`cos` と `herdr-app` は PATH から探し、見つからなければ `~/.local/bin` を見ます。`HERDR_COS_CORE`・`HERDR_COS_HERDR_APP` で差し替えられます。
+`cos` と `herdr-app` は PATH から探し、見つからなければ `~/.local/bin` を見ます。`HERDR_COS_CORE`・`HERDR_COS_HERDR_APP`・`HERDR_COS_HC` で差し替えられます。
 
 ## スペースとタブの決め方
 
@@ -21,7 +21,7 @@ herdr-cos task new [<task>] --project <slug> [--title <題名>] [--repo <name>].
 | --- | --- |
 | プロジェクトのスペース | `folder` が作業場所 `~/COS/projects/<slug>` のローカルのスペースを選ぶ。名前を付け直したスペースもそのまま使い、名前は変えない |
 | スペースがない | `space.new`（名前は slug。同じ名前のスペースが別の folder にあれば `<slug>-2` から空いている番号） |
-| オーケストレーター稼働中 | 作らずにスペースとタブ `orchestrator` を選ぶ |
+| オーケストレーター稼働中 | 作らずに、コアのロックの pid を持つ端末（`hc get` の pid とその親プロセスで照合）があるタブを選ぶ。タブ名では判断しないので、停止した `orchestrator` と稼働中の `orchestrator-2` が並んでいても後者を選ぶ。見つからなければスペースだけ選び、タブは選ばない |
 | オーケストレーター停止中 | タブ `orchestrator` を開く。停止した同名タブがあれば残して `orchestrator-2` から番号を付ける |
 | タスクのタブがある | リードの稼働に関係なく選ぶだけ |
 | タブがなくリード稼働中 | 作らない（別の場所で動いている） |

@@ -251,6 +251,45 @@ function tabNames(space) {
 // Plans
 // ---------------------------------------------------------------------------
 
+/** `orchestrator` or a numbered `orchestrator-N` this layer may have made. */
+export function isOrchestratorTabName(name) {
+  return typeof name === "string" && /^orchestrator(-\d+)?$/.test(name);
+}
+
+/**
+ * The tab of `space` whose terminal runs the process holding the orchestrator
+ * lock (`pid` from cos.project). A terminal matches when its own pid or its
+ * foreground pid is the lock pid or one of its ancestors. Orchestrator-named
+ * tabs are checked first. Returns null when nothing matches or the host can't
+ * be asked (the caller then claims no tab).
+ * @param {{ terminalInfo?: (address: string) => Promise<{pid?: number|null, foregroundPid?: number|null}|null>,
+ *   processAncestors?: (pid: number) => Promise<number[]> }} deps
+ */
+export async function locateOrchestratorTab(deps, space, pid) {
+  if (!space || !Number.isInteger(pid) || typeof deps.terminalInfo !== "function") return null;
+  let chain = [pid];
+  if (typeof deps.processAncestors === "function") {
+    try {
+      chain = [pid, ...(await deps.processAncestors(pid))];
+    } catch {}
+  }
+  const owners = new Set(chain.filter(Number.isInteger));
+  const tabs = (Array.isArray(space.tabs) ? space.tabs : [])
+    .slice()
+    .sort((a, b) => Number(isOrchestratorTabName(b?.name)) - Number(isOrchestratorTabName(a?.name)));
+  for (const tab of tabs) {
+    for (const term of Array.isArray(tab?.terminals) ? tab.terminals : []) {
+      if (typeof term?.terminal !== "string") continue;
+      let info = null;
+      try {
+        info = await deps.terminalInfo(term.terminal);
+      } catch {}
+      if (info && (owners.has(info.pid) || owners.has(info.foregroundPid))) return tab.id;
+    }
+  }
+  return null;
+}
+
 /** argv that starts the orchestrator inside a tab. */
 export function orchestratorArgv(cosBin, slug) {
   return [cosBin, "start", "--project", slug];
@@ -263,10 +302,14 @@ export function leadArgv(cosBin, taskId, slug) {
 
 /**
  * What `project open` does to the window.
- * @param {{ project: any, spaces: any[], cosBin: string, homeDir?: string, sameFolder?: Function }} input
+ * `runningTabId` is the tab whose terminal holds the orchestrator's process
+ * (found by `locateOrchestratorTab` from the core's lock pid); the tab name is
+ * never trusted for this, since a stopped `orchestrator` tab can sit beside a
+ * running `orchestrator-2`.
+ * @param {{ project: any, spaces: any[], cosBin: string, runningTabId?: string|null, homeDir?: string, sameFolder?: Function }} input
  * @returns {{ steps: {command: string, args: Record<string, unknown>}[], space: any, tab: any, orchestrator: string }}
  */
-export function planProjectOpen({ project, spaces, cosBin, homeDir, sameFolder }) {
+export function planProjectOpen({ project, spaces, cosBin, runningTabId = null, homeDir, sameFolder }) {
   const slug = project.slug;
   const workspace = normalizeFolder(project.workspace, homeDir);
   const running = orchestratorRunning(project);
@@ -274,16 +317,25 @@ export function planProjectOpen({ project, spaces, cosBin, homeDir, sameFolder }
   const space = findProjectSpace(spaces, workspace, slug, { homeDir, sameFolder });
 
   if (space) {
-    const existingTab = findTab(space, ORCHESTRATOR_TAB);
     const steps = [{ command: "space.select", args: { id: space.id } }];
+    const spaceOut = { id: space.id, name: space.name, folder: workspace, created: false };
     if (running) {
-      if (existingTab) steps.push({ command: "tab.select", args: { id: existingTab.id } });
-      return {
-        steps,
-        space: { id: space.id, name: space.name, folder: workspace, created: false },
-        tab: existingTab ? { id: existingTab.id, name: existingTab.name, created: false } : null,
-        orchestrator: existingTab ? "running" : "running_elsewhere",
-      };
+      const runningTab = runningTabId
+        ? (Array.isArray(space.tabs) ? space.tabs : []).find((t) => t?.id === runningTabId) ?? null
+        : null;
+      if (runningTab) {
+        steps.push({ command: "tab.select", args: { id: runningTab.id } });
+        return {
+          steps,
+          space: spaceOut,
+          tab: { id: runningTab.id, name: runningTab.name, created: false },
+          orchestrator: "running",
+        };
+      }
+      // Running, but no tab in this space holds it: elsewhere (another host
+      // or space) or not traceable. Select the space only and claim no tab.
+      const hasOrchTab = (Array.isArray(space.tabs) ? space.tabs : []).some((t) => isOrchestratorTabName(t?.name));
+      return { steps, space: spaceOut, tab: null, orchestrator: hasOrchTab ? "running_unlocated" : "running_elsewhere" };
     }
     // Not running: open a fresh orchestrator tab. A stopped `orchestrator` tab
     // is left as it is and the new one gets the next free number (6.3).
@@ -291,7 +343,7 @@ export function planProjectOpen({ project, spaces, cosBin, homeDir, sameFolder }
     steps.push({ command: "tab.new", args: { space: space.id, name, folder: workspace, argv } });
     return {
       steps,
-      space: { id: space.id, name: space.name, folder: workspace, created: false },
+      space: spaceOut,
       tab: { id: null, name, created: true },
       orchestrator: "started",
     };
@@ -465,9 +517,18 @@ function coreSummary(reply) {
 export async function openProjectFrom(deps, reply, action) {
   const project = projectOf(reply);
   const spaces = await listSpaces(deps);
+  let runningTabId = null;
+  if (orchestratorRunning(project)) {
+    const space = findProjectSpace(spaces, normalizeFolder(project.workspace, deps.homeDir), project.slug, {
+      homeDir: deps.homeDir,
+      sameFolder: deps.sameFolder,
+    });
+    runningTabId = await locateOrchestratorTab(deps, space, project.orchestrator?.pid);
+  }
   const plan = planProjectOpen({
     project,
     spaces,
+    runningTabId,
     cosBin: deps.cosBin,
     homeDir: deps.homeDir,
     sameFolder: deps.sameFolder,
@@ -605,6 +666,7 @@ const ORCH_TEXT = {
   started: "オーケストレーターを起動しました",
   running: "オーケストレーターは稼働中です（既存のタブを選びました）",
   running_elsewhere: "オーケストレーターは別の場所で稼働中です（タブは作っていません）",
+  running_unlocated: "オーケストレーターは稼働中ですが、そのタブを特定できませんでした（スペースだけ選びました）",
 };
 
 /** One or two lines for people (without --json). */

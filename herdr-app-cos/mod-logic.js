@@ -145,6 +145,7 @@ const ORCH = {
   started: "オーケストレーターを起動しました",
   running: "オーケストレーターは稼働中です",
   running_elsewhere: "オーケストレーターは別の場所で稼働中です",
+  running_unlocated: "オーケストレーターは稼働中です（タブは特定できませんでした）",
 };
 
 /** Title and body for the success toast. */

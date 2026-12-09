@@ -38,6 +38,7 @@ export const USAGE = `herdr-cos — COS のプロジェクトとタスクを Her
 環境変数:
   HERDR_COS_CORE       cos の実行ファイル（既定: PATH の cos、なければ ~/.local/bin/cos）
   HERDR_COS_HERDR_APP  herdr-app の実行ファイル（既定: PATH の herdr-app、なければ ~/.local/bin/herdr-app）
+  HERDR_COS_HC         hc の実行ファイル（稼働中のオーケストレーターのタブを探すのに使う）
 
 終了コード: 0 成功・1 実行時の失敗・2 引数の誤り・3/4 はコアの終了コードをそのまま返す
 `;
@@ -93,12 +94,31 @@ export function realDeps(env = process.env) {
   const homeDir = homedir();
   const cosBin = resolveBin("cos", env.HERDR_COS_CORE, env, homeDir);
   const herdrBin = resolveBin("herdr-app", env.HERDR_COS_HERDR_APP, env, homeDir);
+  const hcBin = resolveBin("hc", env.HERDR_COS_HC, env, homeDir);
   return {
     cosBin,
     homeDir,
     sameFolder,
     runCos: (args) => runProgram(cosBin, args, 10 * 60 * 1000),
     herdrApp: (args) => runProgram(herdrBin, args, 60 * 1000),
+    terminalInfo: async (address) => {
+      const res = await runProgram(hcBin, ["get", address, "--json"], 15 * 1000);
+      if (res.code !== 0) return null;
+      const data = JSON.parse(res.stdout);
+      return { pid: data?.pid ?? null, foregroundPid: data?.foreground?.pid ?? null };
+    },
+    processAncestors: async (pid) => {
+      const chain = [];
+      let current = pid;
+      for (let i = 0; i < 32; i++) {
+        const res = await runProgram("/bin/ps", ["-o", "ppid=", "-p", String(current)], 5 * 1000);
+        const parent = Number.parseInt(String(res.stdout).trim(), 10);
+        if (res.code !== 0 || !Number.isInteger(parent) || parent <= 1) break;
+        chain.push(parent);
+        current = parent;
+      }
+      return chain;
+    },
     now: () => new Date(),
   };
 }

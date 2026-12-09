@@ -14,6 +14,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 const BIN = join(here, "..", "bin", "herdr-cos");
 const STUB_COS = join(here, "stubs", "cos");
 const STUB_APP = join(here, "stubs", "herdr-app");
+const STUB_HC = join(here, "stubs", "hc");
 
 let dir;
 
@@ -33,7 +34,7 @@ function run(args) {
     execFile(
       process.execPath,
       [BIN, ...args],
-      { env: { ...process.env, STUB_DIR: dir, HERDR_COS_CORE: STUB_COS, HERDR_COS_HERDR_APP: STUB_APP } },
+      { env: { ...process.env, STUB_DIR: dir, HERDR_COS_CORE: STUB_COS, HERDR_COS_HERDR_APP: STUB_APP, HERDR_COS_HC: STUB_HC } },
       (err, stdout, stderr) => resolve({ code: err ? err.code : 0, stdout, stderr }),
     );
   });
@@ -60,7 +61,9 @@ describe("bin/herdr-cos with stubbed core and window", () => {
     assert.deepEqual(window.spaces[0].tabs[0].argv, [STUB_COS, "start", "--project", "demo"]);
     assert.equal(window.spaces[0].tabs[0].name, "orchestrator");
 
-    setup({ "project show": projectReply("demo", { orchestrator: { running: true } }) }, window.spaces);
+    // The orchestrator's lock is held by the process in that tab's terminal (hc get gives its pid).
+    writeFileSync(join(dir, "pids.json"), JSON.stringify({ [window.spaces[0].tabs[0].terminals[0].terminal]: 4242 }));
+    setup({ "project show": projectReply("demo", { orchestrator: { running: true, pid: 4242 } }) }, window.spaces);
     const second = await run(["project", "open", "demo", "--json"]);
     assert.equal(second.code, 0);
     assert.equal(JSON.parse(second.stdout).orchestrator, "running");

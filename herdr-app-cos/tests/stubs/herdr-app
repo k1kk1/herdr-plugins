@@ -17,14 +17,14 @@ if (args[0] === "ls") {
 const [, command, json] = args;
 const a = JSON.parse(json);
 if (command === "space.new") {
-  win.spaces.push({ id: id("sp"), name: a.name, folder: a.folder, machine: null, tabs: [{ id: id("tb"), name: a.tab ?? "1", argv: a.argv ?? null, terminals: [] }] });
+  win.spaces.push({ id: id("sp"), name: a.name, folder: a.folder, machine: null, tabs: [{ id: id("tb"), name: a.tab ?? "1", argv: a.argv ?? null, terminals: [{ terminal: id("t") }] }] });
 } else if (command === "tab.new") {
   const s = win.spaces.find((x) => x.id === a.space);
   if (!s) {
     process.stdout.write(JSON.stringify({ error: "no such space" }));
     process.exit(1);
   }
-  s.tabs.push({ id: id("tb"), name: a.name, argv: a.argv ?? null, terminals: [] });
+  s.tabs.push({ id: id("tb"), name: a.name, argv: a.argv ?? null, terminals: [{ terminal: id("t") }] });
 } else if (command !== "space.select" && command !== "tab.select") {
   process.stdout.write(JSON.stringify({ error: `unknown ${command}` }));
   process.exit(1);

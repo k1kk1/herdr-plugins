@@ -54,7 +54,7 @@ const nextId = (prefix) => `${prefix}${++counter}`;
  * @param {{ spaces?: any[], core?: Record<string, any> | ((args: string[]) => any), failDo?: string }} init
  */
 export function makeFakes(init = {}) {
-  const state = { spaces: structuredClone(init.spaces ?? []) };
+  const state = { spaces: structuredClone(init.spaces ?? []), pids: { ...(init.pids ?? {}) } };
   const calls = { cos: [], herdr: [] };
 
   const runCos = async (args) => {
@@ -74,22 +74,38 @@ export function makeFakes(init = {}) {
     if (init.failDo === command) return { code: 1, stdout: JSON.stringify({ error: `${command} broke` }), stderr: "" };
     if (command === "space.new") {
       const space = { id: nextId("sp"), name: a.name ?? null, folder: a.folder, machine: null, active: true, tabs: [] };
-      const tab = { id: nextId("tb"), name: a.tab ?? "1", active: true, settled: false, terminals: [], argv: a.argv ?? null };
+      const terminal = nextId("t");
+      const tab = { id: nextId("tb"), name: a.tab ?? "1", active: true, settled: false, terminals: [{ terminal }], argv: a.argv ?? null };
       space.tabs.push(tab);
       state.spaces.push(space);
-      return { code: 0, stdout: JSON.stringify({ pane: nextId("p"), terminal: nextId("t") }), stderr: "" };
+      return { code: 0, stdout: JSON.stringify({ pane: nextId("p"), terminal }), stderr: "" };
     }
     if (command === "tab.new") {
       const space = state.spaces.find((s) => s.id === a.space);
       if (!space) return { code: 1, stdout: JSON.stringify({ error: "no such space" }), stderr: "" };
-      space.tabs.push({ id: nextId("tb"), name: a.name ?? String(space.tabs.length + 1), terminals: [], argv: a.argv ?? null });
-      return { code: 0, stdout: JSON.stringify({ pane: nextId("p"), terminal: nextId("t") }), stderr: "" };
+      const terminal = nextId("t");
+      space.tabs.push({ id: nextId("tb"), name: a.name ?? String(space.tabs.length + 1), terminals: [{ terminal }], argv: a.argv ?? null });
+      return { code: 0, stdout: JSON.stringify({ pane: nextId("p"), terminal }), stderr: "" };
     }
     if (command === "space.select" || command === "tab.select") return { code: 0, stdout: "{}", stderr: "" };
     return { code: 1, stdout: JSON.stringify({ error: `unknown ${command}` }), stderr: "" };
   };
 
-  const deps = { runCos, herdrApp, cosBin: "cos", homeDir: "/home/u", now: () => new Date(2026, 11, 9) };
+  // hc get: a terminal's shell pid (state.pids); ps: the lock holder's parents (init.ancestors).
+  const terminalInfo = async (address) => {
+    calls.hc = (calls.hc ?? []).concat([address]);
+    return address in state.pids ? { pid: state.pids[address], foregroundPid: null } : null;
+  };
+  const processAncestors = async (pid) => (init.ancestors ?? {})[pid] ?? [];
+  const deps = {
+    runCos,
+    herdrApp,
+    terminalInfo,
+    processAncestors,
+    cosBin: "cos",
+    homeDir: "/home/u",
+    now: () => new Date(2026, 11, 9),
+  };
   const creating = () => calls.herdr.filter((c) => c[0] === "do" && /\.new$/.test(c[1]));
   return { deps, calls, state, creating };
 }

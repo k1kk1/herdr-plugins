@@ -102,7 +102,7 @@ describe("planProjectOpen", () => {
       { id: "sp1", name: "my cos", folder: `${WS}/cos/`, machine: null, tabs: [{ id: "tb1", name: "orchestrator" }] },
     ];
     const running = { ...project, orchestrator: { running: true } };
-    const plan = planProjectOpen({ project: running, spaces, cosBin: "cos" });
+    const plan = planProjectOpen({ project: running, spaces, cosBin: "cos", runningTabId: "tb1" });
     assert.deepEqual(plan.steps, [
       { command: "space.select", args: { id: "sp1" } },
       { command: "tab.select", args: { id: "tb1" } },
@@ -185,9 +185,12 @@ describe("commands against stubbed core and window", () => {
     const first = await projectOpen(f.deps, "cos");
     assert.equal(first.space.created, true);
     assert.equal(f.creating().length, 1);
-    // The orchestrator now holds its lock.
+    // The orchestrator now holds its lock; its cos process is a child of the tab's shell.
+    const tab = f.state.spaces[0].tabs[0];
+    f.state.pids[tab.terminals[0].terminal] = 500;
     f.calls.herdr.length = 0;
-    const f2core = projectReply("cos", { orchestrator: { running: true } });
+    const f2core = projectReply("cos", { orchestrator: { running: true, pid: 501 } });
+    f.deps.processAncestors = async (pid) => (pid === 501 ? [500, 1] : []);
     f.deps.runCos = async (args) => ({ code: 0, stdout: JSON.stringify(f2core), stderr: "" });
     const second = await projectOpen(f.deps, "cos");
     assert.equal(f.creating().length, 0);
@@ -289,5 +292,69 @@ describe("commands against stubbed core and window", () => {
     const out = await failure(projectOpen(f.deps, "cos"));
     assert.equal(out.error.code, "herdr_unavailable");
     assert.equal(out.exit, 1);
+  });
+});
+
+describe("running orchestrator beside a stopped orchestrator tab (review fix)", () => {
+  const spaces = [
+    {
+      id: "sp1",
+      name: "cos",
+      folder: `${WS}/cos`,
+      machine: null,
+      tabs: [
+        { id: "tb1", name: "orchestrator", terminals: [{ terminal: "t1" }] },
+        { id: "tb2", name: "orchestrator-2", terminals: [{ terminal: "t2" }] },
+      ],
+    },
+  ];
+
+  it("selects the tab whose terminal holds the lock pid, not the one named orchestrator", async () => {
+    const f = makeFakes({
+      spaces,
+      pids: { t1: 100, t2: 200 },
+      ancestors: { 300: [200, 1] },
+      core: { "project show": projectReply("cos", { orchestrator: { running: true, pid: 300 } }) },
+    });
+    const out = await projectOpen(f.deps, "cos");
+    assert.equal(out.orchestrator, "running");
+    assert.deepEqual(out.tab, { id: "tb2", name: "orchestrator-2", created: false });
+    assert.deepEqual(out.steps.map((s) => [s.command, s.args.id]), [["space.select", "sp1"], ["tab.select", "tb2"]]);
+    assert.equal(f.creating().length, 0);
+  });
+
+  it("claims no tab when no terminal in the space holds the lock", async () => {
+    const f = makeFakes({
+      spaces,
+      pids: { t1: 100, t2: 200 },
+      core: { "project show": projectReply("cos", { orchestrator: { running: true, pid: 999 } }) },
+    });
+    const out = await projectOpen(f.deps, "cos");
+    assert.equal(out.orchestrator, "running_unlocated");
+    assert.equal(out.tab, null);
+    assert.deepEqual(out.steps.map((s) => s.command), ["space.select"]);
+    assert.equal(f.creating().length, 0);
+  });
+
+  it("reproduces the review steps: stopped orchestrator, open starts orchestrator-2, reopen selects it", async () => {
+    const f = makeFakes({
+      spaces: [{ id: "sp1", name: "cos", folder: `${WS}/cos`, machine: null, tabs: [{ id: "tb1", name: "orchestrator", terminals: [{ terminal: "t1" }] }] }],
+      pids: { t1: 100 },
+      core: { "project show": projectReply("cos") },
+    });
+    const first = await projectOpen(f.deps, "cos");
+    assert.equal(first.tab.name, "orchestrator-2");
+    const tab2 = f.state.spaces[0].tabs.find((t) => t.name === "orchestrator-2");
+    f.state.pids[tab2.terminals[0].terminal] = 200;
+    f.deps.processAncestors = async (pid) => (pid === 201 ? [200, 1] : []);
+    f.deps.runCos = async () => ({
+      code: 0,
+      stdout: JSON.stringify(projectReply("cos", { orchestrator: { running: true, pid: 201 } })),
+      stderr: "",
+    });
+    const second = await projectOpen(f.deps, "cos");
+    assert.equal(second.orchestrator, "running");
+    assert.equal(second.tab.id, tab2.id);
+    assert.equal(f.creating().length, 1);
   });
 });
