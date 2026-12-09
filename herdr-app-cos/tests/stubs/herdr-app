@@ -1,0 +1,33 @@
+#!/usr/bin/env node
+// Stub of `herdr-app ls|do`: logs argv and keeps the window in $STUB_DIR/window.json.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const dir = process.env.STUB_DIR;
+const args = process.argv.slice(2);
+fs.appendFileSync(path.join(dir, "herdr.log"), JSON.stringify(args) + "\n");
+const file = path.join(dir, "window.json");
+const win = JSON.parse(fs.readFileSync(file, "utf8"));
+const save = () => fs.writeFileSync(file, JSON.stringify(win));
+const id = (p) => `${p}${Math.random().toString(16).slice(2, 10)}`;
+if (args[0] === "ls") {
+  process.stdout.write(JSON.stringify(win));
+  process.exit(0);
+}
+const [, command, json] = args;
+const a = JSON.parse(json);
+if (command === "space.new") {
+  win.spaces.push({ id: id("sp"), name: a.name, folder: a.folder, machine: null, tabs: [{ id: id("tb"), name: a.tab ?? "1", argv: a.argv ?? null, terminals: [{ terminal: id("t") }] }] });
+} else if (command === "tab.new") {
+  const s = win.spaces.find((x) => x.id === a.space);
+  if (!s) {
+    process.stdout.write(JSON.stringify({ error: "no such space" }));
+    process.exit(1);
+  }
+  s.tabs.push({ id: id("tb"), name: a.name, argv: a.argv ?? null, terminals: [{ terminal: id("t") }] });
+} else if (command !== "space.select" && command !== "tab.select") {
+  process.stdout.write(JSON.stringify({ error: `unknown ${command}` }));
+  process.exit(1);
+}
+save();
+process.stdout.write(JSON.stringify({ pane: id("p"), terminal: id("t") }));

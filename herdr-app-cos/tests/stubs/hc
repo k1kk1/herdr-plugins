@@ -1,0 +1,13 @@
+#!/usr/bin/env node
+// Stub of `hc get <t> --json`: the terminal's pid from $STUB_DIR/pids.json.
+"use strict";
+const fs = require("node:fs");
+const path = require("node:path");
+const [cmd, address] = process.argv.slice(2);
+const file = path.join(process.env.STUB_DIR, "pids.json");
+const pids = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
+if (cmd !== "get" || !(address in pids)) {
+  process.stderr.write("no such terminal\n");
+  process.exit(1);
+}
+process.stdout.write(JSON.stringify({ address, pid: pids[address], foreground: { pid: pids[address] } }));

@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+// herdr-cos: open COS projects and tasks as Herdr App spaces and tabs.
+// CommonJS shim so the file runs without a package.json; the work is in ../lib.
+"use strict";
+const { pathToFileURL } = require("node:url");
+const { join } = require("node:path");
+
+import(pathToFileURL(join(__dirname, "..", "lib", "cli.js")).href)
+  .then((cli) => cli.main(process.argv.slice(2)))
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err) => {
+    process.stderr.write(`herdr-cos: ${err && err.stack ? err.stack : err}\n`);
+    process.exitCode = 1;
+  });
