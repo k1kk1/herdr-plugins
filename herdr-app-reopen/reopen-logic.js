@@ -557,6 +557,11 @@ function cleanAgentTitle(title) {
     .trim();
 }
 
+function isPathLikeTitle(title) {
+  if (typeof title !== "string") return false;
+  return /^[~/]|^[A-Za-z]:\\/.test(title.replace(/^[^\p{L}\p{N}~/]+/u, ""));
+}
+
 function isLikelyOpenSession(session, liveAgents) {
   const sCwd = normalizePath(session?.cwd);
   if (!sCwd || !Array.isArray(liveAgents) || liveAgents.length === 0) return false;
@@ -1853,28 +1858,31 @@ export function closedEntryHeading(entry, matchedTranscript = null) {
   }
   if (panes.length > 1) {
     const first = panes[0];
-    const base = entry?.tabNamed
-      ? entry.tabName
-      : first?.paneName || first?.programName || entry?.tabName || "タブ";
+    const namedTab = entry?.tabNamed ? nonEmpty(entry.tabName) : null;
+    const base =
+      namedTab || first?.paneName || first?.programName || entry?.tabName || "タブ";
     return `${base} (+${panes.length - 1}ペイン)`;
   }
   const pane = panes[0];
   if (!pane) return entry?.tabName || entry?.spaceName || "閉じたセッション";
   if (matchedTranscript) {
-    return sessionHeading(matchedTranscript);
+    const heading = sessionHeading(matchedTranscript);
+    if (heading) return heading;
   }
   if (pane.paneName) return pane.paneName;
   if (pane.mod) return pane.mod;
-  if (pane.title) {
+  const namedTab = entry?.tabNamed ? nonEmpty(entry.tabName) : null;
+  if (namedTab) return namedTab;
+  if (pane.title && !isPathLikeTitle(pane.title)) {
     const cleaned = cleanAgentTitle(pane.title);
-    if (cleaned && !cleaned.startsWith("~") && !cleaned.startsWith("/")) {
+    if (cleaned) {
       return truncateText(cleaned, 60);
     }
   }
   if (pane.argv && pane.argv.length > 0) {
     return truncateText(pane.argv.join(" "), 60);
   }
-  return pane.programName || (entry?.tabNamed ? entry.tabName : null) || "シェル";
+  return pane.programName || nonEmpty(entry?.tabName) || "シェル";
 }
 
 /**

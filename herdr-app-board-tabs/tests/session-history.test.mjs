@@ -12,20 +12,25 @@ import {
   MAX_CLOSED_HISTORY,
   MAX_DISMISSED_TERMINALS,
   SCAN_TRANSCRIPTS_SCRIPT,
+  closedEntryHeading,
   createSnapshot,
   diffSnapshots,
   isIgnoredPane,
+  nodeScanCandidates,
   prependClosedEntries,
   reopenLastClosed,
+  scanTranscripts,
 } from "../session-history.js";
 import {
   CLOSED_HISTORY_KEY as REOPEN_CLOSED_HISTORY_KEY,
   DISMISSED_TERMINALS_KEY as REOPEN_DISMISSED_TERMINALS_KEY,
   MAX_CLOSED_HISTORY as REOPEN_MAX_CLOSED_HISTORY,
   MAX_DISMISSED_TERMINALS as REOPEN_MAX_DISMISSED_TERMINALS,
+  closedEntryHeading as reopenClosedEntryHeading,
   mergeClosedEntries,
   resolveRestorePlan as reopenResolveRestorePlan,
 } from "../../herdr-app-reopen/reopen-logic.js";
+import { nodeScanCandidates as reopenNodeScanCandidates } from "../../herdr-app-reopen/transcripts.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -994,4 +999,153 @@ test("reopenLastClosed leaves closed history and dismissed list untouched on pol
   assert.equal(res3.partial, true);
   assert.equal(store3.get(CLOSED_HISTORY_KEY).items.length, 1);
   assert.equal(store3.get(DISMISSED_TERMINALS_KEY).length, 0);
+});
+
+test("session-history scanTranscripts falls back to mise node and keeps nodeScanCandidates parity with herdr-app-reopen", async () => {
+  assert.deepEqual(
+    nodeScanCandidates("/Users/kikki///", 45),
+    reopenNodeScanCandidates("/Users/kikki///", 45),
+  );
+
+  const calls = [];
+  const okRes = await scanTranscripts({
+    homeDir: "/Users/kikki/",
+    limit: 20,
+    exec: async (command, args) => {
+      calls.push({ command, args });
+      if (command === "node") {
+        throw new Error("'herdr.exec': cannot run node: No such file or directory (os error 2)");
+      }
+      if (command === "/Users/kikki/.local/share/mise/installs/node/latest/bin/node") {
+        return {
+          code: 0,
+          stdout: JSON.stringify([
+            {
+              kind: "codex",
+              id: "codex-mise-1",
+              title: null,
+              lastPrompt: "verify fallback",
+              cwd: "/Users/kikki/proj",
+              branch: "main",
+              modifiedMs: 555555,
+              path: "/Users/kikki/.codex/sessions/2026/12/07/rollout-codex-mise-1.jsonl",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      throw new Error(`unexpected candidate: ${command}`);
+    },
+  });
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.sessions.length, 1);
+  assert.equal(okRes.sessions[0].id, "codex-mise-1");
+  assert.deepEqual(
+    calls.map((c) => c.command),
+    ["node", "/Users/kikki/.local/share/mise/installs/node/latest/bin/node"],
+  );
+
+  const errCalls = [];
+  const failRes = await scanTranscripts({
+    homeDir: "/Users/kikki",
+    exec: async (command) => {
+      errCalls.push(command);
+      return { code: 1, stdout: "", stderr: "unexpected runtime failure" };
+    },
+  });
+  assert.equal(failRes.ok, false);
+  assert.equal(failRes.error, "unexpected runtime failure");
+  assert.deepEqual(errCalls, ["node"]);
+});
+
+test("session-history closedEntryHeading prefers named tab, skips path titles, and matches herdr-app-reopen", () => {
+  const cases = [
+    [
+      {
+        closedKind: "tab",
+        tabName: "reopen-verify",
+        tabNamed: true,
+        panes: [
+          {
+            title: "~/COS/projects/herdr-plugins/repos/herdr-plugins-mod · agent-board-mod",
+            programName: "Shell",
+            argv: null,
+          },
+        ],
+      },
+      null,
+      "reopen-verify",
+    ],
+    [
+      {
+        closedKind: "tab",
+        tabName: "1",
+        tabNamed: false,
+        panes: [
+          {
+            title: "~/COS/projects/herdr-plugins/repos/herdr-plugins-mod · agent-board-mod",
+            programName: "zsh",
+            argv: null,
+          },
+        ],
+      },
+      null,
+      "zsh",
+    ],
+    [
+      {
+        closedKind: "pane",
+        tabName: "1",
+        tabNamed: false,
+        panes: [{ title: "✳ ~/COS/proj", programName: "Claude Code" }],
+      },
+      null,
+      "Claude Code",
+    ],
+    [
+      {
+        closedKind: "pane",
+        tabName: "1",
+        tabNamed: false,
+        panes: [{ title: "/Users/kikki/proj", programName: "zsh" }],
+      },
+      null,
+      "zsh",
+    ],
+    [
+      {
+        closedKind: "pane",
+        tabName: "1",
+        tabNamed: false,
+        panes: [{ title: "C:\\Users\\kikki\\proj", programName: "pwsh" }],
+      },
+      null,
+      "pwsh",
+    ],
+    [
+      {
+        closedKind: "pane",
+        tabName: "1",
+        tabNamed: false,
+        panes: [{ title: "✳ Fix login flow", programName: "Claude Code" }],
+      },
+      null,
+      "Fix login flow",
+    ],
+    [
+      {
+        closedKind: "tab",
+        tabName: "reopen-verify",
+        tabNamed: true,
+        panes: [{ paneName: "lead", mod: "annotator", argv: ["npm", "test"], programName: "node" }],
+      },
+      { id: "s1", title: "Transcript Title" },
+      "Transcript Title",
+    ],
+  ];
+
+  for (const [entry, transcript, expected] of cases) {
+    assert.equal(closedEntryHeading(entry, transcript), expected);
+    assert.equal(closedEntryHeading(entry, transcript), reopenClosedEntryHeading(entry, transcript));
+  }
 });

@@ -1009,3 +1009,169 @@ test("executeRestorePlan flags polling timeouts as partial: true for critical wo
   assert.equal(r8.ok, false);
   assert.equal(r8.partial, true);
 });
+
+test("closedEntryHeading prefers named tabs, skips path-like pane titles before cleaning, and preserves priority order", () => {
+  // Reproduces live screenshot bug: named tab + "~/COS/..." title must show tabName, not "COS/..."
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "tab",
+      tabName: "reopen-verify",
+      tabNamed: true,
+      panes: [
+        {
+          title: "~/COS/projects/herdr-plugins/repos/herdr-plugins-mod · agent-board-mod",
+          programName: "Shell",
+          argv: null,
+        },
+      ],
+    }),
+    "reopen-verify",
+  );
+
+  // Named tab still wins over non-path shell title
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "tab",
+      tabName: "reopen-verify",
+      tabNamed: true,
+      panes: [{ title: "shell work", programName: "Shell" }],
+    }),
+    "reopen-verify",
+  );
+
+  // Unnamed tab skips "~/..." title (including status-prefixed "~/...") and "/Users/..." and "C:\..."
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "tab",
+      tabName: "1",
+      tabNamed: false,
+      panes: [
+        {
+          title: "~/COS/projects/herdr-plugins/repos/herdr-plugins-mod · agent-board-mod",
+          programName: "zsh",
+        },
+      ],
+    }),
+    "zsh",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "1",
+      tabNamed: false,
+      panes: [{ title: "✳ ~/COS/proj", programName: "Claude Code" }],
+    }),
+    "Claude Code",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "1",
+      tabNamed: false,
+      panes: [{ title: "/Users/kikki/proj", programName: "zsh" }],
+    }),
+    "zsh",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "1",
+      tabNamed: false,
+      panes: [{ title: "C:\\Users\\kikki\\proj", programName: "pwsh" }],
+    }),
+    "pwsh",
+  );
+
+  // Non-path cleaned title still works when tab is unnamed
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "1",
+      tabNamed: false,
+      panes: [{ title: "✳ Fix login flow", programName: "Claude Code" }],
+    }),
+    "Fix login flow",
+  );
+
+  // Full priority order: matchedTranscript > paneName > mod > named tabName > cleanedTitle > argv > programName > unnamed tabName > "シェル"
+  assert.equal(
+    closedEntryHeading(
+      {
+        closedKind: "tab",
+        tabName: "reopen-verify",
+        tabNamed: true,
+        panes: [
+          {
+            paneName: "lead-pane",
+            mod: "annotator",
+            title: "ignored",
+            argv: ["npm", "test"],
+            programName: "node",
+          },
+        ],
+      },
+      { id: "s1", title: "Transcript Title" },
+    ),
+    "Transcript Title",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "tab",
+      tabName: "reopen-verify",
+      tabNamed: true,
+      panes: [
+        {
+          paneName: "lead-pane",
+          mod: "annotator",
+          title: "ignored",
+          argv: ["npm", "test"],
+          programName: "node",
+        },
+      ],
+    }),
+    "lead-pane",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "tab",
+      tabName: "reopen-verify",
+      tabNamed: true,
+      panes: [
+        {
+          mod: "annotator",
+          title: "ignored",
+          argv: ["npm", "test"],
+          programName: "node",
+        },
+      ],
+    }),
+    "annotator",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "1",
+      tabNamed: false,
+      panes: [{ title: "/tmp/ignored", argv: ["npm", "test"], programName: "node" }],
+    }),
+    "npm test",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "fallback-tab",
+      tabNamed: false,
+      panes: [{ title: "~/ignored", argv: null, programName: null }],
+    }),
+    "fallback-tab",
+  );
+  assert.equal(
+    closedEntryHeading({
+      closedKind: "pane",
+      tabName: "",
+      tabNamed: false,
+      panes: [{ title: "~/ignored", argv: null, programName: null }],
+    }),
+    "シェル",
+  );
+});

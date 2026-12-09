@@ -13,6 +13,7 @@ import {
   idFromFilename,
   isAcceptedClaudeTranscript,
   isAcceptedCodexTranscript,
+  nodeScanCandidates,
   parseClaudeTail,
   parseCodexHead,
   sanitizeSessionId,
@@ -251,4 +252,114 @@ test("SCAN_TRANSCRIPTS_SCRIPT executes in Node on temp fixtures with tail/head c
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+test("nodeScanCandidates returns ordered binary candidates with stripped trailing slashes and pure argv zsh fallback", () => {
+  const candidates = nodeScanCandidates("/Users/kikki///", 30);
+  assert.deepEqual(
+    candidates.map((c) => c.command),
+    [
+      "node",
+      "/Users/kikki/.local/share/mise/installs/node/latest/bin/node",
+      "/Users/kikki/.local/share/mise/shims/node",
+      "/opt/homebrew/bin/node",
+      "/usr/local/bin/node",
+      "/Users/kikki/.volta/bin/node",
+      "/Users/kikki/.asdf/shims/node",
+      "/bin/zsh",
+    ],
+  );
+  assert.deepEqual(candidates[0].args, ["-e", SCAN_TRANSCRIPTS_SCRIPT, "/Users/kikki///", "30"]);
+  assert.deepEqual(candidates[7].args, [
+    "-lc",
+    'exec node "$@"',
+    "zsh",
+    "-e",
+    SCAN_TRANSCRIPTS_SCRIPT,
+    "/Users/kikki///",
+    "30",
+  ]);
+});
+
+test("scanTranscripts falls back from missing bare node to mise node and stops on genuine errors", async () => {
+  const calls1 = [];
+  const res1 = await scanTranscripts({
+    homeDir: "/Users/kikki/",
+    limit: 25,
+    exec: async (command, args) => {
+      calls1.push({ command, args });
+      if (command === "node") {
+        throw new Error("'herdr.exec': cannot run node: No such file or directory (os error 2)");
+      }
+      if (command === "/Users/kikki/.local/share/mise/installs/node/latest/bin/node") {
+        return {
+          code: 0,
+          stdout: JSON.stringify([
+            {
+              kind: "claude",
+              id: "sess-mise-1",
+              title: "Recovered via mise",
+              lastPrompt: "hi",
+              cwd: "/Users/kikki/proj",
+              branch: "main",
+              modifiedMs: 123456,
+              path: "/Users/kikki/.claude/projects/x/sess-mise-1.jsonl",
+            },
+          ]),
+          stderr: "",
+        };
+      }
+      throw new Error(`unexpected candidate: ${command}`);
+    },
+  });
+  assert.equal(res1.ok, true);
+  assert.equal(res1.error, null);
+  assert.equal(res1.sessions.length, 1);
+  assert.equal(res1.sessions[0].id, "sess-mise-1");
+  assert.deepEqual(
+    calls1.map((c) => c.command),
+    ["node", "/Users/kikki/.local/share/mise/installs/node/latest/bin/node"],
+  );
+
+  // Falls back on exit 127 / 126 / missing-binary stderr through /bin/zsh
+  const calls2 = [];
+  const res2 = await scanTranscripts({
+    homeDir: "/Users/kikki",
+    exec: async (command) => {
+      calls2.push(command);
+      if (command === "node") return { code: 127, stdout: "", stderr: "zsh:1: command not found: node" };
+      if (command.endsWith("mise/installs/node/latest/bin/node")) return { code: 126, stdout: "", stderr: "permission denied" };
+      if (command.endsWith("mise/shims/node")) return { code: 1, stdout: "", stderr: "mise: no such file or directory" };
+      if (command === "/bin/zsh") return { code: 0, stdout: "[]", stderr: "" };
+      return { code: 127, stdout: "", stderr: "not found" };
+    },
+  });
+  assert.equal(res2.ok, true);
+  assert.equal(calls2[calls2.length - 1], "/bin/zsh");
+
+  // Stops immediately on genuine non-zero exit without calling fallbacks
+  const calls3 = [];
+  const res3 = await scanTranscripts({
+    homeDir: "/Users/kikki",
+    exec: async (command) => {
+      calls3.push(command);
+      return { code: 1, stdout: "", stderr: "SyntaxError: bad script" };
+    },
+  });
+  assert.equal(res3.ok, false);
+  assert.equal(res3.error, "SyntaxError: bad script");
+  assert.deepEqual(calls3, ["node"]);
+
+  // Stops immediately on non-missing thrown error
+  const calls4 = [];
+  const res4 = await scanTranscripts({
+    homeDir: "/Users/kikki",
+    exec: async (command) => {
+      calls4.push(command);
+      throw new Error("timed out after 8000ms");
+    },
+  });
+  assert.equal(res4.ok, false);
+  assert.match(res4.error, /timed out/);
+  assert.deepEqual(calls4, ["node"]);
 });

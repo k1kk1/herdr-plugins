@@ -528,6 +528,68 @@ results.sort((a, b) => b.modifiedMs - a.modifiedMs);
 process.stdout.write(JSON.stringify(results));
 `;
 
+const MISSING_EXEC_ERROR_RE = /enoent|no such file|cannot run|not found|permission denied/i;
+const MISSING_BINARY_STDERR_RE = /command not found|no such file/i;
+
+function isMissingExecError(err) {
+  if (!err) return false;
+  if (err.code === "ENOENT" || err.code === "EACCES") return true;
+  return MISSING_EXEC_ERROR_RE.test(String(err?.message ?? err));
+}
+
+function isMissingBinaryResult(res) {
+  if (!res || res.code === 0) return false;
+  if (res.code === 126 || res.code === 127) return true;
+  const stderr = typeof res.stderr === "string" ? res.stderr : "";
+  return MISSING_BINARY_STDERR_RE.test(stderr);
+}
+
+/**
+ * Builds ordered command/argv candidates for running the bounded transcript scan
+ * across environments where GUI launchd PATH lacks mise/Homebrew/Volta/asdf node.
+ * @param {string} homeDir
+ * @param {number} [limit=DEFAULT_SCAN_LIMIT]
+ * @returns {Array<{ command: string, args: string[] }>}
+ */
+export function nodeScanCandidates(homeDir, limit = DEFAULT_SCAN_LIMIT) {
+  const rawLimit = Number(limit);
+  const clampedLimit =
+    Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.floor(rawLimit), MAX_SCAN_LIMIT)
+      : DEFAULT_SCAN_LIMIT;
+  const rawHome = typeof homeDir === "string" ? homeDir.trim() : "";
+  const normHome = rawHome.replace(/\/+$/, "");
+  const scriptArgs = ["-e", SCAN_TRANSCRIPTS_SCRIPT, rawHome, String(clampedLimit)];
+  const candidates = [{ command: "node", args: [...scriptArgs] }];
+  if (normHome) {
+    candidates.push(
+      {
+        command: `${normHome}/.local/share/mise/installs/node/latest/bin/node`,
+        args: [...scriptArgs],
+      },
+      {
+        command: `${normHome}/.local/share/mise/shims/node`,
+        args: [...scriptArgs],
+      },
+    );
+  }
+  candidates.push(
+    { command: "/opt/homebrew/bin/node", args: [...scriptArgs] },
+    { command: "/usr/local/bin/node", args: [...scriptArgs] },
+  );
+  if (normHome) {
+    candidates.push(
+      { command: `${normHome}/.volta/bin/node`, args: [...scriptArgs] },
+      { command: `${normHome}/.asdf/shims/node`, args: [...scriptArgs] },
+    );
+  }
+  candidates.push({
+    command: "/bin/zsh",
+    args: ["-lc", 'exec node "$@"', "zsh", ...scriptArgs],
+  });
+  return candidates;
+}
+
 /**
  * Scans Claude Code and Codex transcripts via bounded Node subprocess.
  * @param {{ exec: Function, homeDir: string, limit?: number }} options
@@ -539,31 +601,51 @@ export async function scanTranscripts({ exec, homeDir, limit = DEFAULT_SCAN_LIMI
   if (typeof homeDir !== "string" || !homeDir.trim()) {
     return { ok: false, sessions: [], error: "ホームディレクトリが不明です。" };
   }
-  const rawLimit = Number(limit);
-  const clampedLimit =
-    Number.isFinite(rawLimit) && rawLimit > 0
-      ? Math.min(Math.floor(rawLimit), MAX_SCAN_LIMIT)
-      : DEFAULT_SCAN_LIMIT;
 
-  let res;
-  try {
-    res = await exec("node", ["-e", SCAN_TRANSCRIPTS_SCRIPT, homeDir, String(clampedLimit)], {
-      timeout: 8000,
-    });
-  } catch (err) {
-    return {
-      ok: false,
-      sessions: [],
-      error: `会話履歴スキャンに失敗しました: ${String(err?.message ?? err)}`,
-    };
+  const candidates = nodeScanCandidates(homeDir, limit);
+  let res = null;
+  let lastError = null;
+
+  for (const candidate of candidates) {
+    try {
+      const attempt = await exec(candidate.command, candidate.args, {
+        timeout: 8000,
+      });
+      if (attempt && attempt.code === 0) {
+        res = attempt;
+        break;
+      }
+      const detail = (attempt?.stderr || attempt?.stdout || "").trim();
+      const errMsg =
+        detail || `会話履歴スキャンが終了コード ${attempt?.code ?? "unknown"} で失敗しました。`;
+      if (isMissingBinaryResult(attempt)) {
+        lastError = errMsg;
+        continue;
+      }
+      return {
+        ok: false,
+        sessions: [],
+        error: errMsg,
+      };
+    } catch (err) {
+      const errMsg = `会話履歴スキャンに失敗しました: ${String(err?.message ?? err)}`;
+      if (isMissingExecError(err)) {
+        lastError = errMsg;
+        continue;
+      }
+      return {
+        ok: false,
+        sessions: [],
+        error: errMsg,
+      };
+    }
   }
 
-  if (!res || res.code !== 0) {
-    const detail = (res?.stderr || res?.stdout || "").trim();
+  if (!res) {
     return {
       ok: false,
       sessions: [],
-      error: detail || `会話履歴スキャンが終了コード ${res?.code ?? "unknown"} で失敗しました。`,
+      error: lastError || "会話履歴スキャンに失敗しました: node が見つかりません。",
     };
   }
 
@@ -1467,6 +1549,11 @@ function cleanAgentTitle(title) {
     .replace(/^[^\p{L}\p{N}\p{Ps}\p{Pi}]+/u, "")
     .replace(/^\[ [!.] \] /, "")
     .trim();
+}
+
+function isPathLikeTitle(title) {
+  if (typeof title !== "string") return false;
+  return /^[~/]|^[A-Za-z]:\\/.test(title.replace(/^[^\p{L}\p{N}~/]+/u, ""));
 }
 
 function isLikelyOpenSession(session, liveAgents) {
@@ -2531,28 +2618,31 @@ export function closedEntryHeading(entry, matchedTranscript = null) {
   }
   if (panes.length > 1) {
     const first = panes[0];
-    const base = entry?.tabNamed
-      ? entry.tabName
-      : first?.paneName || first?.programName || entry?.tabName || "タブ";
+    const namedTab = entry?.tabNamed ? nonEmpty(entry.tabName) : null;
+    const base =
+      namedTab || first?.paneName || first?.programName || entry?.tabName || "タブ";
     return `${base} (+${panes.length - 1}ペイン)`;
   }
   const pane = panes[0];
   if (!pane) return entry?.tabName || entry?.spaceName || "閉じたセッション";
   if (matchedTranscript) {
-    return sessionHeading(matchedTranscript);
+    const heading = sessionHeading(matchedTranscript);
+    if (heading) return heading;
   }
   if (pane.paneName) return pane.paneName;
   if (pane.mod) return pane.mod;
-  if (pane.title) {
+  const namedTab = entry?.tabNamed ? nonEmpty(entry.tabName) : null;
+  if (namedTab) return namedTab;
+  if (pane.title && !isPathLikeTitle(pane.title)) {
     const cleaned = cleanAgentTitle(pane.title);
-    if (cleaned && !cleaned.startsWith("~") && !cleaned.startsWith("/")) {
+    if (cleaned) {
       return truncateText(cleaned, 60);
     }
   }
   if (pane.argv && pane.argv.length > 0) {
     return truncateText(pane.argv.join(" "), 60);
   }
-  return pane.programName || (entry?.tabNamed ? entry.tabName : null) || "シェル";
+  return pane.programName || nonEmpty(entry?.tabName) || "シェル";
 }
 
 function selectTargetEntry(storedHistory, allTerminals, liveSpaces, dismissedList) {
