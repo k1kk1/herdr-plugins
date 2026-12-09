@@ -19,7 +19,7 @@
 - `ok:false`・`cos.error/1`・終了コードが 0 以外のどれかなら失敗とし、Herdr App には何もしません。コアの `error.code`・`message`・`hint` と終了コード（2・3・4 など）をそのまま返します。
 - プロジェクトは `reply.project`（なければ `reply` 自身）から `slug`・`workspace`（絶対パス）・`orchestrator.running`・`orchestrator.pid` を読みます。稼働中のときは `pid`（ロックを持つ `cos` のプロセス）を `hc get <端末> --json` の `pid`・`foreground.pid` と、`ps` で辿った親プロセスで突き合わせてタブを決めます。
 - タスクは `reply.task`（なければ `reply` 自身）から `id`・`scope`・`project`・`status`・`title` を読みます。
-- リードが稼働中かは `task.lead.running`（`orchestrator` と同じ形。コアの `cos task show` が返す）を優先し、なければ `sessions[]` の `role: "lead"` かつ `running: true` を見ます。
+- リードが稼働中かは `task.lead.running`（`orchestrator` と同じ形。コアの `cos task show` が返す）を優先し、なければ `sessions[]` の `role: "lead"` かつ `running: true` を見ます。稼働中のタブはオーケストレーターと同じく `task.lead.pid` で突き合わせます。
 
 ## herdr-cos の出力
 
@@ -28,5 +28,5 @@
 | schema | 中身 |
 | --- | --- |
 | `herdr-cos.project/1` | `action` `project{slug,workspace}` `core{schema,created}` `space{id,name,folder,created}` `tab{id,name,created}` `orchestrator`（`started`・`running`・`running_elsewhere`・`running_unlocated`） `steps[]`（実行した `herdr-app do`） |
-| `herdr-cos.task/1` | `action` `task{id,project,status,title}` `project` `core` `space` `tab` `lead`（`started`・`running`・`stopped`・`running_elsewhere`） `steps[]` |
+| `herdr-cos.task/1` | `action` `task{id,project,status,title}` `project` `core` `space` `tab` `lead`（`started`・`running`・`stopped`・`running_elsewhere`・`running_unlocated`） `steps[]` |
 | `herdr-cos.error/1` | `error{code,message,hint}` `exit` `core`（コアのエラーをそのまま） `steps[]`（失敗までに実行したもの） |

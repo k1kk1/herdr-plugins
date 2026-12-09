@@ -102,7 +102,7 @@ export function realDeps(env = process.env) {
     runCos: (args) => runProgram(cosBin, args, 10 * 60 * 1000),
     herdrApp: (args) => runProgram(herdrBin, args, 60 * 1000),
     terminalInfo: async (address) => {
-      const res = await runProgram(hcBin, ["get", address, "--json"], 15 * 1000);
+      const res = await runProgram(hcBin, ["get", address, "--json"], 4 * 1000);
       if (res.code !== 0) return null;
       const data = JSON.parse(res.stdout);
       return { pid: data?.pid ?? null, foregroundPid: data?.foreground?.pid ?? null };
@@ -111,7 +111,7 @@ export function realDeps(env = process.env) {
       const chain = [];
       let current = pid;
       for (let i = 0; i < 32; i++) {
-        const res = await runProgram("/bin/ps", ["-o", "ppid=", "-p", String(current)], 5 * 1000);
+        const res = await runProgram("/bin/ps", ["-o", "ppid=", "-p", String(current)], 2 * 1000);
         const parent = Number.parseInt(String(res.stdout).trim(), 10);
         if (res.code !== 0 || !Number.isInteger(parent) || parent <= 1) break;
         chain.push(parent);

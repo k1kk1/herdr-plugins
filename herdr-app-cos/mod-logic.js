@@ -140,6 +140,7 @@ const LEAD = {
   running: "リードは稼働中です",
   stopped: "既存のタブを選びました（リードは停止中）",
   running_elsewhere: "リードは別の場所で稼働中です",
+  running_unlocated: "リードは稼働中です（タブは特定できませんでした）",
 };
 const ORCH = {
   started: "オーケストレーターを起動しました",

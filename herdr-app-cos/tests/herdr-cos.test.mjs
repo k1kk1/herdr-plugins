@@ -13,6 +13,7 @@ import {
   taskNew,
   taskOpen,
   uniqueName,
+  locateTabByPid,
 } from "../lib/herdr-cos.js";
 import { WS, errorReply, makeFakes, projectReply, taskReply } from "./fakes.mjs";
 
@@ -150,13 +151,13 @@ describe("planTaskOpen", () => {
     assert.equal(plan.lead, "started");
   });
 
-  it("only selects an existing task tab, whether the lead runs or not", () => {
+  it("only selects an existing task tab: the located one while running, the named one when stopped", () => {
     const spaces = [{ id: "sp1", name: "cos", folder: `${WS}/cos`, tabs: [{ id: "tb9", name: "fix-20261209" }] }];
-    for (const [t, state] of [
-      [{ ...task, lead: { running: true } }, "running"],
-      [task, "stopped"],
+    for (const [t, state, runningTabId] of [
+      [{ ...task, lead: { running: true } }, "running", "tb9"],
+      [task, "stopped", null],
     ]) {
-      const plan = planTaskOpen({ task: t, project, spaces, cosBin: "cos" });
+      const plan = planTaskOpen({ task: t, project, spaces, cosBin: "cos", runningTabId });
       assert.deepEqual(plan.steps.map((s) => s.command), ["space.select", "tab.select"]);
       assert.equal(plan.lead, state);
     }
@@ -356,5 +357,84 @@ describe("running orchestrator beside a stopped orchestrator tab (review fix)", 
     assert.equal(second.orchestrator, "running");
     assert.equal(second.tab.id, tab2.id);
     assert.equal(f.creating().length, 1);
+  });
+});
+
+describe("task open matches the lead by pid (review Low1)", () => {
+  const task = (lead) => taskReply("fix-a", "cos", { status: "active", lead });
+
+  it("does not claim a stopped same-named tab when the lead runs in another terminal", async () => {
+    const f = makeFakes({
+      spaces: [{ id: "sp1", name: "cos", folder: `${WS}/cos`, machine: null, tabs: [{ id: "tb1", name: "fix-a", terminals: [{ terminal: "t1" }] }] }],
+      pids: { t1: 100 },
+      core: { "task show": task({ running: true, pid: 900 }), "project show": projectReply("cos") },
+    });
+    const out = await taskOpen(f.deps, "fix-a", { project: "cos" });
+    assert.equal(out.lead, "running_unlocated");
+    assert.equal(out.tab, null);
+    assert.deepEqual(out.steps.map((s) => s.command), ["space.select"]);
+    assert.equal(f.creating().length, 0);
+  });
+
+  it("finds a renamed tab whose terminal runs the lead instead of making a new one", async () => {
+    const f = makeFakes({
+      spaces: [
+        {
+          id: "sp1",
+          name: "cos",
+          folder: `${WS}/cos`,
+          machine: null,
+          tabs: [
+            { id: "tb1", name: "orchestrator", terminals: [{ terminal: "t1" }] },
+            { id: "tb2", name: "login work", terminals: [{ terminal: "t2" }] },
+          ],
+        },
+      ],
+      pids: { t1: 100, t2: 200 },
+      ancestors: { 201: [200, 1] },
+      core: { "task show": task({ running: true, pid: 201 }), "project show": projectReply("cos") },
+    });
+    const out = await taskOpen(f.deps, "fix-a", { project: "cos" });
+    assert.equal(out.lead, "running");
+    assert.deepEqual(out.tab, { id: "tb2", name: "login work", created: false });
+    assert.equal(f.creating().length, 0);
+  });
+
+  it("selects the named tab of a stopped lead without asking hc", async () => {
+    const f = makeFakes({
+      spaces: [{ id: "sp1", name: "cos", folder: `${WS}/cos`, machine: null, tabs: [{ id: "tb1", name: "fix-a", terminals: [{ terminal: "t1" }] }] }],
+      core: { "task show": task({ running: false, pid: null }), "project show": projectReply("cos") },
+    });
+    const out = await taskOpen(f.deps, "fix-a", { project: "cos" });
+    assert.equal(out.lead, "stopped");
+    assert.equal(out.tab.id, "tb1");
+    assert.equal(f.calls.hc, undefined);
+  });
+});
+
+describe("pid lookup is bounded (review Low2)", () => {
+  it("asks every terminal at once and gives up after the overall limit", async () => {
+    const asked = [];
+    const deps = {
+      locateTimeoutMs: 50,
+      terminalInfo: (address) => {
+        asked.push(address);
+        return new Promise(() => {}); // hc never answers
+      },
+      processAncestors: () => new Promise(() => {}),
+    };
+    const space = {
+      tabs: Array.from({ length: 6 }, (_, i) => ({ id: `tb${i}`, name: `t${i}`, terminals: [{ terminal: `t${i}` }] })),
+    };
+    const started = Date.now();
+    assert.equal(await locateTabByPid(deps, space, 42), null);
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(asked.length, 6);
+  });
+
+  it("prefers the preferred name when several tabs match", async () => {
+    const deps = { terminalInfo: async () => ({ pid: 7, foregroundPid: null }) };
+    const space = { tabs: [{ id: "a", name: "x", terminals: [{ terminal: "t1" }] }, { id: "b", name: "fix-a", terminals: [{ terminal: "t2" }] }] };
+    assert.equal(await locateTabByPid(deps, space, 7, (n) => n === "fix-a"), "b");
   });
 });

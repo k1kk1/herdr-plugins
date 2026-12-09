@@ -256,38 +256,70 @@ export function isOrchestratorTabName(name) {
   return typeof name === "string" && /^orchestrator(-\d+)?$/.test(name);
 }
 
+/** Upper bound for a whole pid lookup (hc get for every terminal, ps for the parents). */
+export const LOCATE_TIMEOUT_MS = 5000;
+
 /**
- * The tab of `space` whose terminal runs the process holding the orchestrator
- * lock (`pid` from cos.project). A terminal matches when its own pid or its
- * foreground pid is the lock pid or one of its ancestors. Orchestrator-named
- * tabs are checked first. Returns null when nothing matches or the host can't
- * be asked (the caller then claims no tab).
+ * The tab of `space` whose terminal runs the process holding a core lock
+ * (`pid` from cos.project `orchestrator` or cos.task `lead`). A terminal
+ * matches when its own pid or its foreground pid is the lock pid or one of its
+ * ancestors. Tabs for which `prefer(name)` is true win a tie. All terminals are
+ * asked at once and the whole lookup gives up after `deps.locateTimeoutMs`
+ * (default LOCATE_TIMEOUT_MS), so a silent hc server costs one bounded wait.
+ * Returns null when nothing matches or the host can't be asked (the caller then
+ * claims no tab).
  * @param {{ terminalInfo?: (address: string) => Promise<{pid?: number|null, foregroundPid?: number|null}|null>,
- *   processAncestors?: (pid: number) => Promise<number[]> }} deps
+ *   processAncestors?: (pid: number) => Promise<number[]>, locateTimeoutMs?: number }} deps
+ * @param {(name: string) => boolean} [prefer]
  */
-export async function locateOrchestratorTab(deps, space, pid) {
+export async function locateTabByPid(deps, space, pid, prefer = () => false) {
   if (!space || !Number.isInteger(pid) || typeof deps.terminalInfo !== "function") return null;
-  let chain = [pid];
-  if (typeof deps.processAncestors === "function") {
-    try {
-      chain = [pid, ...(await deps.processAncestors(pid))];
-    } catch {}
+  const limit = Number.isFinite(deps.locateTimeoutMs) ? deps.locateTimeoutMs : LOCATE_TIMEOUT_MS;
+  let timer = null;
+  const deadline = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), limit);
+  });
+  try {
+    return await Promise.race([deadline, matchTab(deps, space, pid, prefer)]);
+  } finally {
+    clearTimeout(timer);
   }
-  const owners = new Set(chain.filter(Number.isInteger));
-  const tabs = (Array.isArray(space.tabs) ? space.tabs : [])
-    .slice()
-    .sort((a, b) => Number(isOrchestratorTabName(b?.name)) - Number(isOrchestratorTabName(a?.name)));
-  for (const tab of tabs) {
+}
+
+async function matchTab(deps, space, pid, prefer) {
+  const ancestors =
+    typeof deps.processAncestors === "function"
+      ? deps.processAncestors(pid).catch(() => [])
+      : Promise.resolve([]);
+  const entries = [];
+  for (const tab of Array.isArray(space.tabs) ? space.tabs : []) {
     for (const term of Array.isArray(tab?.terminals) ? tab.terminals : []) {
-      if (typeof term?.terminal !== "string") continue;
-      let info = null;
-      try {
-        info = await deps.terminalInfo(term.terminal);
-      } catch {}
-      if (info && (owners.has(info.pid) || owners.has(info.foregroundPid))) return tab.id;
+      if (typeof term?.terminal === "string") entries.push({ tab, address: term.terminal });
     }
   }
-  return null;
+  const [chain, infos] = await Promise.all([
+    ancestors,
+    Promise.all(entries.map((e) => Promise.resolve().then(() => deps.terminalInfo(e.address)).catch(() => null))),
+  ]);
+  const owners = new Set([pid, ...(Array.isArray(chain) ? chain : [])].filter(Number.isInteger));
+  const hits = entries
+    .filter((e, i) => infos[i] && (owners.has(infos[i].pid) || owners.has(infos[i].foregroundPid)))
+    .map((e) => e.tab);
+  if (hits.length === 0) return null;
+  return (hits.find((t) => prefer(t?.name)) ?? hits[0]).id;
+}
+
+/** The orchestrator's tab by its lock pid (orchestrator-named tabs first). */
+export function locateOrchestratorTab(deps, space, pid) {
+  return locateTabByPid(deps, space, pid, isOrchestratorTabName);
+}
+
+/** The lead's pid from cos.task (`lead.pid`, else a running lead session's `pid`). */
+export function leadPid(task) {
+  if (Number.isInteger(task?.lead?.pid)) return task.lead.pid;
+  const sessions = Array.isArray(task?.sessions) ? task.sessions : [];
+  const s = sessions.find((x) => x && x.role === "lead" && x.running === true && Number.isInteger(x.pid));
+  return s ? s.pid : null;
 }
 
 /** argv that starts the orchestrator inside a tab. */
@@ -369,9 +401,13 @@ export function planProjectOpen({ project, spaces, cosBin, runningTabId = null, 
 
 /**
  * What `task open` does to the window.
- * @param {{ task: any, project: any, spaces: any[], cosBin: string, homeDir?: string, sameFolder?: Function }} input
+ * `runningTabId` is the tab whose terminal holds the lead's lock pid (from
+ * `locateTabByPid`). While the lead runs, only that tab is selected; a tab that
+ * merely carries the task's name may be a stopped one and is not claimed. When
+ * the lead is stopped, a tab named after the task is selected as it is.
+ * @param {{ task: any, project: any, spaces: any[], cosBin: string, runningTabId?: string|null, homeDir?: string, sameFolder?: Function }} input
  */
-export function planTaskOpen({ task, project, spaces, cosBin, homeDir, sameFolder }) {
+export function planTaskOpen({ task, project, spaces, cosBin, runningTabId = null, homeDir, sameFolder }) {
   const slug = project.slug;
   const workspace = normalizeFolder(project.workspace, homeDir);
   const running = leadRunning(task);
@@ -379,20 +415,34 @@ export function planTaskOpen({ task, project, spaces, cosBin, homeDir, sameFolde
   const space = findProjectSpace(spaces, workspace, slug, { homeDir, sameFolder });
 
   if (space) {
-    const existingTab = findTab(space, task.id);
     const steps = [{ command: "space.select", args: { id: space.id } }];
     const spaceOut = { id: space.id, name: space.name, folder: workspace, created: false };
-    if (existingTab) {
-      steps.push({ command: "tab.select", args: { id: existingTab.id } });
+    const namedTab = findTab(space, task.id);
+    if (running) {
+      const runningTab = runningTabId
+        ? (Array.isArray(space.tabs) ? space.tabs : []).find((t) => t?.id === runningTabId) ?? null
+        : null;
+      if (runningTab) {
+        steps.push({ command: "tab.select", args: { id: runningTab.id } });
+        return {
+          steps,
+          space: spaceOut,
+          tab: { id: runningTab.id, name: runningTab.name, created: false },
+          lead: "running",
+        };
+      }
+      // The lead holds its lock but no terminal here runs it: never claim the
+      // same-named tab (it may be a stopped one) and never start a second lead.
+      return { steps, space: spaceOut, tab: null, lead: namedTab ? "running_unlocated" : "running_elsewhere" };
+    }
+    if (namedTab) {
+      steps.push({ command: "tab.select", args: { id: namedTab.id } });
       return {
         steps,
         space: spaceOut,
-        tab: { id: existingTab.id, name: existingTab.name, created: false },
-        lead: running ? "running" : "stopped",
+        tab: { id: namedTab.id, name: namedTab.name, created: false },
+        lead: "stopped",
       };
-    }
-    if (running) {
-      return { steps, space: spaceOut, tab: null, lead: "running_elsewhere" };
     }
     steps.push({ command: "tab.new", args: { space: space.id, name: task.id, folder: workspace, argv } });
     return {
@@ -559,10 +609,19 @@ export async function openTaskFrom(deps, reply, action) {
   const projectReply = await callCore(deps, ["project", "show", task.project], "cos.project");
   const project = projectOf(projectReply);
   const spaces = await listSpaces(deps);
+  let runningTabId = null;
+  if (leadRunning(task)) {
+    const space = findProjectSpace(spaces, normalizeFolder(project.workspace, deps.homeDir), project.slug, {
+      homeDir: deps.homeDir,
+      sameFolder: deps.sameFolder,
+    });
+    runningTabId = await locateTabByPid(deps, space, leadPid(task), (name) => name === task.id);
+  }
   const plan = planTaskOpen({
     task,
     project,
     spaces,
+    runningTabId,
     cosBin: deps.cosBin,
     homeDir: deps.homeDir,
     sameFolder: deps.sameFolder,
@@ -659,6 +718,7 @@ export function errorResult(err) {
 const LEAD_TEXT = {
   started: "リードを起動しました",
   running: "リードは稼働中です（既存のタブを選びました）",
+  running_unlocated: "リードは稼働中ですが、そのタブを特定できませんでした（スペースだけ選びました）",
   stopped: "既存のタブを選びました（リードは停止中）",
   running_elsewhere: "リードは別の場所で稼働中です（タブは作っていません）",
 };
